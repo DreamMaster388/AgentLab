@@ -1,0 +1,11 @@
+{
+  "worker_id": "myhost-4242",
+  "status": "error",
+  "instance_id": "astropy__astropy-12907",
+  "model_patch": "",
+  "error": "RuntimeError: image unavailable: Error response from daemon: manifest for swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest not found",
+  "steps": 0,
+  "tokens": 0,
+  "total_cost": 0,
+  "duration_seconds": 0
+}

@@ -1,0 +1,23 @@
+{
+  "agent_config_id": "full",
+  "config": {
+    "tools": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
+    "path_guard": true,
+    "kernel_sandbox": false,
+    "window": 128000,
+    "compression_threshold": 0.8,
+    "truncation": {
+      "enabled": true,
+      "threshold": 2000,
+      "head_chars": 1500,
+      "tail_chars": 500
+    },
+    "summary": {
+      "enabled": true,
+      "keep_rounds": 10
+    },
+    "recall": {
+      "enabled": true
+    }
+  }
+}

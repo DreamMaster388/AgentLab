@@ -1,0 +1,297 @@
+openapi: 3.0.3
+
+info:
+  title: AgentLab Worker API
+  version: 0.1.0
+  description: |
+    AgentLab 平台与 Worker 之间的任务接口。
+
+    本轮只覆盖 **生成链路**：平台下发一条 SWE-bench 实例任务 → worker 领取 → 在容器内执行 → 交回补丁与核心指标。
+    判分（`swebench_judge`）已在执行器枚举与载荷字段中预留，但本轮的端点行为不包含自动入队判分任务。
+
+    ## 约定
+
+    - 字段命名统一 **snake_case**，与 worker 现有实现对一致。
+    - 任务端点（`/api/tasks/**`）**不使用** 平台内部的 `{code, message, data}` 包装：成功响应的 body 就是 schema 定义的对象本身；错误响应统一为 `{"detail": "<message>"}`。
+    - 时间不在此接口中传递；租约与等待时长一律用秒数（number）表达。
+    - 未定义 `protocol_version`：本轮只有一个实现，版本协商留待出现第二个实现时再引入。
+
+    ## 任务生命周期
+
+    ```
+    pending --claim--> claimed --heartbeat--> (续租) --complete--> succeeded | failed
+                          |
+                          +-- 租约到期 --> expired（后续 heartbeat / complete 返回 410）
+    ```
+
+    一个任务在租约内只会被一个 worker 领取；租约到期后本轮**不自动重投**，由平台侧决定是否重新入队。
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: 本地开发（默认端口，见 .env 的 APP_PORT）
+
+tags:
+  - name: tasks
+    description: 任务领取、续租与结果回传
+  - name: agent-configs
+    description: agent 配置解析
+
+paths:
+  /api/tasks/claim:
+    post:
+      tags: [tasks]
+      operationId: claimTask
+      summary: 领取任务
+      description: |
+        worker 上报自己的能力并领取一个任务。
+
+        - 平台只分配 `executor` 落在请求体 `executors` 里的任务。
+        - 长轮询：无任务时按 `wait_seconds`（缺省 30，上限 60）挂起，超时返回 204；`wait_seconds: 0` 表示短轮询、立即返回。
+        - 请求体本身即 worker 能力声明，不另设注册端点。
+        - 同一任务在租约内不会被重复分配。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/capability.schema.json'
+            examples:
+              default:
+                $ref: './examples/claim/swebench-worker.json'
+      responses:
+        '200':
+          description: 分配到一个任务
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/task-envelope.schema.json'
+              examples:
+                swebench_generate:
+                  $ref: './examples/task-envelope/astropy-12907.json'
+        '204':
+          description: 等待超时，当前没有可分配给该 worker 的任务（无响应体）
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/tasks/{task_id}/heartbeat:
+    post:
+      tags: [tasks]
+      operationId: heartbeatTask
+      summary: 续租
+      description: |
+        在任务执行期间周期性续租，只续租、不携带进度。
+
+        worker 默认每 10s 调用一次；租约到期后调用将返回 410。心跳失败**不应中断**正在执行的任务，worker 只需停止续租并记录。
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HeartbeatRequest'
+            examples:
+              default:
+                value:
+                  worker_id: myhost-4242
+      responses:
+        '200':
+          description: 续租成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeartbeatResponse'
+        '404':
+          $ref: '#/components/responses/TaskNotFound'
+        '409':
+          $ref: '#/components/responses/TaskNotOwned'
+        '410':
+          $ref: '#/components/responses/LeaseLost'
+
+  /api/tasks/{task_id}/complete:
+    post:
+      tags: [tasks]
+      operationId: completeTask
+      summary: 回传结果
+      description: |
+        任务执行结束后回传结果。执行失败同样走本端点（`status: "error"` + 非空 `error`），以便平台留痕而不是依赖泄漏的租约。
+
+        请求体即结果本身（单层结构），`status` 只有这一处来源。
+
+        - 重复提交已完成的任务返回 200（幂等），但不覆盖已记录的结果。
+        - 请求体中的 `worker_id` 必须与领取任务时一致。
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/task-result.schema.json'
+            examples:
+              ok:
+                $ref: './examples/complete/ok.json'
+              error:
+                $ref: './examples/complete/error.json'
+      responses:
+        '200':
+          description: 结果已接收（或该任务此前已完成）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompleteResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/TaskNotFound'
+        '409':
+          $ref: '#/components/responses/TaskNotOwned'
+        '410':
+          $ref: '#/components/responses/LeaseLost'
+
+  /api/agent-configs/{agent_config_id}:
+    get:
+      tags: [agent-configs]
+      operationId: getAgentConfig
+      summary: 解析 agent 配置
+      description: |
+        按编号取回 agent 配置。任务信封只带 `agent_config_id`，worker 用它解析出执行所需的配置维度。
+
+        响应覆盖工具集、安全开关与上下文治理；未列出的维度不在本轮范围内。响应中所有配置字段可缺省，worker 对缺失字段回退到本地默认值。
+      parameters:
+        - name: agent_config_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          example: full
+      responses:
+        '200':
+          description: 配置存在
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/agent-config.schema.json'
+              examples:
+                full:
+                  $ref: './examples/agent-config/full.json'
+        '404':
+          $ref: '#/components/responses/AgentConfigNotFound'
+
+components:
+  parameters:
+    TaskId:
+      name: task_id
+      in: path
+      required: true
+      description: 任务编号，来自任务信封的 `task_id`，原样回传。
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    HeartbeatRequest:
+      type: object
+      additionalProperties: false
+      required: [worker_id]
+      properties:
+        worker_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: worker 身份，必须与领取该任务时一致。
+
+    HeartbeatResponse:
+      type: object
+      additionalProperties: false
+      required: [lease_seconds]
+      properties:
+        lease_seconds:
+          type: number
+          exclusiveMinimum: 0
+          description: 续租后的剩余租约时长（秒），自本次心跳时刻起算。
+
+    CompleteResponse:
+      type: object
+      additionalProperties: false
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
+          description: 平台是否已接收该结果。重复提交已完成任务时同样为 `true`。
+        judge_task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            预留：生成成功后自动入队判分任务时返回的判分任务编号。
+            本轮不实现自动入队，该字段不会出现。
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [detail]
+      description: 统一错误体。worker 侧读取 `detail`（兼容 `error`）作为日志内容。
+      properties:
+        detail:
+          type: string
+          minLength: 1
+
+  responses:
+    BadRequest:
+      description: '请求体不符合 schema，或字段间约束不成立（例如 status 为 ok 却带了非空 error）'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "payload.instance_id 缺失"
+
+    TaskNotFound:
+      description: 任务不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "任务不存在"
+
+    TaskNotOwned:
+      description: 任务存在，但不属于该 `worker_id`
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "任务不属于该 worker"
+
+    LeaseLost:
+      description: 租约已失效（任务已被标记 expired 或已完成）；worker 应停止该任务并丢弃本次结果
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "任务租约已失效"
+
+    AgentConfigNotFound:
+      description: 配置编号不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "agent 配置不存在"
+
+    ServiceUnavailable:
+      description: 平台暂不可用；worker 应按退避策略重试本轮 claim
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            detail: "任务队列不可用"

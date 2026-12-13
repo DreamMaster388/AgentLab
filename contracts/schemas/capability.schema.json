@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlab.local/schemas/capability.schema.json",
+  "title": "WorkerCapability",
+  "description": "Worker 能力声明：worker 领取任务时上报自己是谁、能执行哪些执行器类型、愿意等待多久。对应 `POST /api/tasks/claim` 的请求体。平台只把 `executor` 落在 `executors` 里的任务分配给该 worker。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["worker_id", "executors"],
+  "properties": {
+    "worker_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "worker 自报的身份标识，在平台内标识一个进程。缺省实现为 `{hostname}-{pid}`，需要稳定身份时由部署方固定。同一 worker 的 claim / heartbeat / complete 必须使用同一个值，否则平台按 409 拒绝。"
+    },
+    "executors": {
+      "type": "array",
+      "minLength": 1,
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/executor"
+      },
+      "description": "该 worker 本次愿意执行的执行器类型集合，至少一个。worker 可通过重启并改变这个集合来收缩能力，平台不应缓存该集合。"
+    },
+    "wait_seconds": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 60,
+      "default": 30,
+      "description": "claim 的最长挂起时间（秒）。缺省 30；传 0 表示短轮询、立即返回。平台可以返回比该值更早的响应，也可以在无任务时挂起到该上限后返回 204。"
+    }
+  },
+  "$defs": {
+    "executor": {
+      "type": "string",
+      "enum": ["swebench_generate", "swebench_judge"],
+      "description": "执行器类型。`swebench_generate` 在 SWE-bench 实例容器内运行 Agent 并产出补丁；`swebench_judge` 调用官方 harness 判分。本轮只实现 `swebench_generate`，`swebench_judge` 已在枚举中预留。"
+    }
+  }
+}

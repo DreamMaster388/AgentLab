@@ -1,0 +1,5 @@
+{
+  "worker_id": "myhost-4242",
+  "executors": ["swebench_generate"],
+  "wait_seconds": 30
+}

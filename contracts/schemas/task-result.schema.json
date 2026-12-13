@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlab.local/schemas/task-result.schema.json",
+  "title": "TaskResultSubmission",
+  "description": "执行结果：worker 执行完毕后交回平台的单实例结果。对应 `POST /api/tasks/{task_id}/complete` 的请求体。请求体即结果本身（单层），状态只有 `status` 一处来源；平台按路径里的 `task_id` 关联任务与 `agent_config_id`，因此本结构不再重复回显这两个值。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "worker_id",
+    "status",
+    "instance_id",
+    "model_patch",
+    "error",
+    "steps",
+    "tokens",
+    "total_cost",
+    "duration_seconds"
+  ],
+  "properties": {
+    "worker_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "回传结果的 worker 身份，必须与领取该任务时的 `worker_id` 一致，否则平台按 409 拒绝。"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "error"],
+      "description": "执行结果状态。`ok` 表示执行流程正常结束（补丁可以为空，空补丁属于有效结果）；`error` 表示未能正常完成（容器启动失败、Agent 异常、超时等），此时必须给出 `error` 文本。"
+    },
+    "instance_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+-[0-9]+$",
+      "description": "该结果对应的 SWE-bench 实例编号。worker 必须原样回传信封 `payload.instance_id`，便于平台校验结果与任务是否一致。"
+    },
+    "model_patch": {
+      "type": "string",
+      "description": "Agent 产出的补丁（unified diff），以 `base_commit` 为基线，已排除测试文件。允许空串：Agent 未改动任何文件属于有效结果（通常由步数耗尽导致）。`status` 为 `error` 时也可以为空串。"
+    },
+    "error": {
+      "type": "string",
+      "description": "失败原因文本。`status` 为 `ok` 时必须为空串；`status` 为 `error` 时必须非空。平台依赖这两条联动约束区分「空补丁」与「执行失败」。"
+    },
+    "steps": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Agent 主循环消耗的步数。失败时尽量给出已发生的步数，无法统计则填 0。"
+    },
+    "tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "本次执行消耗的 token 总数（输入 + 输出，含缓存命中）。无法统计时填 0。"
+    },
+    "total_cost": {
+      "type": "number",
+      "minimum": 0,
+      "description": "按 worker 内置单价估算的费用（元），非账单金额。无法统计时填 0。"
+    },
+    "duration_seconds": {
+      "type": "number",
+      "minimum": 0,
+      "description": "执行耗时（秒），从容器内 Agent 开始运行到补丁提取结束，不含镜像拉取。"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "ok" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "error": { "maxLength": 0 } }
+      },
+      "else": {
+        "properties": { "error": { "minLength": 1 } }
+      }
+    }
+  ]
+}
