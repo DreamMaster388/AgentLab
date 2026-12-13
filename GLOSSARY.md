@@ -66,7 +66,23 @@ worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租。本轮�
 
 所有字段可缺省，worker 对缺失字段回退本地默认值；只有 `tools` 为空数组视为错误。
 
+`agent_config_id` 是平台生成的带连字符 UUID（`CHAR(36)`），由服务端赋值，调用方不可指定。
+
 避免使用：智能体参数、模型配置（指代整个 agent 行为时）、消融配置。
+
+## 管理视图（admin view）
+
+同一条 agent 配置面向人和管理端前端的输出形状：`agent_config_id`、`name`、`description`、`config`、`created_at`、`updated_at`，挂在 `/api/admin/agent-configs` 下，响应包 `ApiResult`。列表项省略 `config`，只在新增与详情里出现。
+
+避免使用：管理端配置（与 worker 视图混淆）、完整配置（列表其实不含 config）。
+
+## worker 视图（worker view）
+
+同一条 agent 配置面向 worker 的输出形状：只有 `agent_config_id` 与 `config` 两个字段，由 `GET /api/agent-configs/{agent_config_id}` 返回，响应不包装、不允许额外字段（`contracts/schemas/agent-config.schema.json` 的 `additionalProperties: false`）。`name` / `description` 永不出现在 worker 视图里——worker 只认执行参数，不认管理元数据。
+
+两种视图读同一行数据，但字段集各不相同，不要合并。
+
+避免使用：解析视图、配置快照。
 
 ## 单层结果（flat result）
 
