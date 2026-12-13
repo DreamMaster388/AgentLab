@@ -1,0 +1,24 @@
+{
+  "task_id": "8f3c2d1e-5a4b-4c7d-9e0f-1a2b3c4d5e6f",
+  "agent_config_id": "full",
+  "executor": "swebench_generate",
+  "payload": {
+    "instance_id": "astropy__astropy-12907",
+    "image": "swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
+    "problem_statement": "Modeling's `separability_matrix` does not compute separability correctly for nested CompoundModels\n\nConsider the following model:\n\n```python\nfrom astropy.modeling import models as m\nfrom astropy.modeling.separable import separability_matrix\n\ncm = m.Linear1D(10) & m.Linear1D(5)\n```\n\nIts separability matrix is a diagonal, as expected. Nesting compound models however yields a non-separable matrix:\n\n```python\n>>> separability_matrix(m.Pix2Sky_TAN() & cm)\narray([[ True,  True, False, False],\n       [ True,  True, False, False],\n       [False, False,  True,  True],\n       [False, False,  True,  True]])\n```\n\nThis feels like a bug.\n",
+    "eval_script": "#!/bin/bash\nset -uxo pipefail\nsource /opt/miniconda3/bin/activate\nconda activate testbed\ncd /testbed\ngit config --global --add safe.directory /testbed\ngit status\n: '>>>>> Start Test Output'\npytest -rA astropy/modeling/tests/test_separable.py\n: '>>>>> End Test Output'\n",
+    "test_patch": "diff --git a/astropy/modeling/tests/test_separable.py b/astropy/modeling/tests/test_separable.py\n--- a/astropy/modeling/tests/test_separable.py\n+++ b/astropy/modeling/tests/test_separable.py\n@@ -28,6 +28,13 @@\n p1 = models.Polynomial1D(1, name='p1')\n \n \n+cm_4d_expected = (np.array([False, False, True, True]),\n+                  np.array([[True,  True,  False, False],\n+                            [True,  True,  False, False],\n+                            [False, False, True,  False],\n+                            [False, False, False, True]]))\n+\n+\n compound_models = {\n",
+    "test_files": [],
+    "FAIL_TO_PASS": [
+      "astropy/modeling/tests/test_separable.py::test_separable[compound_model6-result6]",
+      "astropy/modeling/tests/test_separable.py::test_separable[compound_model9-result9]"
+    ],
+    "PASS_TO_PASS": [
+      "astropy/modeling/tests/test_separable.py::test_coord_matrix",
+      "astropy/modeling/tests/test_separable.py::test_cdot",
+      "astropy/modeling/tests/test_separable.py::test_cstack",
+      "astropy/modeling/tests/test_separable.py::test_arith_oper"
+    ]
+  },
+  "lease_seconds": 60
+}

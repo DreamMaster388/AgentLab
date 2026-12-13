@@ -1,0 +1,206 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, master, main]
+  pull_request:
+    branches: [develop, master, main]
+  workflow_dispatch:
+
+# 同一分支的新提交会取消上一次仍在运行的流水线，节省 runner 时间
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '21'
+  MAVEN_ARGS: -B -ntp
+  # compose 冒烟测试使用的宿主机端口
+  APP_PORT: '8080'
+
+jobs:
+  # ---------------------------------------------------------------------
+  # 后端：编译 + 单元/集成测试（集成测试用 Testcontainers 拉起 MySQL）
+  # ---------------------------------------------------------------------
+  backend-test:
+    name: Backend Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Show toolchain versions
+        working-directory: backend
+        run: |
+          java -version
+          ./mvnw -v
+
+      # GitHub 托管的 ubuntu runner 自带 Docker，Testcontainers 可直接使用
+      - name: Verify Docker availability
+        run: docker info --format '{{.ServerVersion}}'
+
+      - name: Build and test
+        working-directory: backend
+        run: ./mvnw $MAVEN_ARGS verify
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload jar
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-jar
+          path: backend/target/*.jar
+          retention-days: 7
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------
+  # 镜像 + 端到端冒烟
+  # 一次 compose build 同时完成：Dockerfile 可构建性校验、compose 配置校验、
+  # 真实 MySQL 联调、接口冒烟。避免与单独的 build job 重复构建镜像。
+  # ---------------------------------------------------------------------
+  compose-smoke:
+    name: Compose Smoke Test
+    runs-on: ubuntu-latest
+    needs: backend-test
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+      - name: Build images
+        run: docker compose build
+
+      - name: Verify image hygiene
+        # 非 root 运行 + jar 路径正确
+        run: |
+          set -euo pipefail
+          image="$(docker compose config --images | grep backend)"
+          echo "image: $image"
+          test "$(docker image inspect "$image" --format '{{.Config.User}}')" = "app"
+          docker run --rm --entrypoint sh "$image" -c 'test -f /app/app.jar'
+
+      - name: Start stack and wait for healthy
+        run: docker compose up -d --wait
+
+      - name: Probe endpoints
+        run: |
+          set -euo pipefail
+          base="http://127.0.0.1:${APP_PORT}"
+
+          echo '--- /api/ping ---'
+          curl -fsS "$base/api/ping" | tee /tmp/ping.json
+          echo
+          grep -q '"data":"pong"' /tmp/ping.json
+
+          echo '--- /api/db-check ---'
+          curl -fsS "$base/api/db-check" | tee /tmp/dbcheck.json
+          echo
+          grep -q '"database":"agentlab"' /tmp/dbcheck.json
+          grep -q '"userCount":2' /tmp/dbcheck.json
+
+          echo '--- /api/users ---'
+          curl -fsS "$base/api/users" | tee /tmp/users.json
+          echo
+          grep -q '"username":"admin"' /tmp/users.json
+          grep -q '"username":"guest"' /tmp/users.json
+
+          echo '--- /actuator/health ---'
+          curl -fsS "$base/actuator/health" | tee /tmp/health.json
+          echo
+          grep -q '"status":"UP"' /tmp/health.json
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # ---------------------------------------------------------------------
+  # 前端：目录尚未搭建时自动跳过，搭好后无需改 CI 就生效
+  # ---------------------------------------------------------------------
+  frontend-check:
+    name: Frontend Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect frontend project
+        id: detect
+        run: |
+          if [ -f frontend/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend/package.json 不存在，跳过前端检查"
+          fi
+          if [ -f frontend/package-lock.json ]; then
+            echo "lock=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # setup-node 的 npm 缓存必须能找到 lock 文件，否则会报错，
+      # 因此按 lock 文件是否存在选择带缓存/不带缓存两种配置。
+      - name: Set up Node.js (with npm cache)
+        if: steps.detect.outputs.lock == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Node.js (no cache)
+        if: steps.detect.outputs.present == 'true' && steps.detect.outputs.lock != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        if: steps.detect.outputs.present == 'true'
+        working-directory: frontend
+        run: |
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Lint
+        if: steps.detect.outputs.present == 'true'
+        working-directory: frontend
+        run: npm run lint --if-present
+
+      - name: Test
+        if: steps.detect.outputs.present == 'true'
+        working-directory: frontend
+        run: npm test --if-present
+
+      - name: Build
+        if: steps.detect.outputs.present == 'true'
+        working-directory: frontend
+        run: npm run build --if-present

@@ -143,6 +143,8 @@ mvn test -Dtest=DemoUserIntegrationTest
 backend
 ├── Dockerfile                # 多阶段构建镜像
 ├── .dockerignore
+├── .mvn/wrapper/             # Maven Wrapper 配置（CI 用 ./mvnw）
+├── mvnw / mvnw.cmd
 ├── pom.xml
 └── src/...
 ```
@@ -164,3 +166,40 @@ curl http://127.0.0.1:8080/api/ping
 curl http://127.0.0.1:8080/api/db-check
 curl http://127.0.0.1:8080/actuator/health
 ```
+
+## CI（GitHub Actions）
+
+工作流：`.github/workflows/ci.yml`，在 `develop` / `master` / `main` 的 push 与 PR 上触发，也可手动 `workflow_dispatch`。
+
+| Job | 内容 | 说明 |
+| --- | --- | --- |
+| `Backend Test` | `./mvnw verify` | 编译 + 5 个测试（含 Testcontainers 真实 MySQL 集成测试） |
+| `Compose Smoke Test` | `docker compose build/up --wait` + 接口断言 | 校验 Dockerfile、compose 编排、MySQL 联调、4 个接口 |
+| `Frontend Check` | 检测到 `frontend/package.json` 才执行 | 目前目录为空，自动跳过 |
+
+设计要点：
+
+- **Maven Wrapper**：用 `./mvnw` 而非 `mvn`，CI 与本地使用完全一致的 Maven 3.9.16。
+- **依赖缓存**：`actions/setup-java` 的 `cache: maven` 缓存 `~/.m2`，`cache-dependency-path` 指向 `backend/pom.xml`。
+- **不重复构建镜像**：镜像构建与冒烟合并到 `compose-smoke`，用一次 `docker compose build` 同时验证 Dockerfile 可构建性与编排正确性。
+- **镜像卫生检查**：断言运行用户为 `app`（非 root）、`/app/app.jar` 存在。
+- **冒烟断言**：不只比 HTTP 200，还校验响应体内容（`pong`、`database=agentlab`、`userCount=2`、`admin`/`guest`、`status=UP`），能发现「服务起来了但数据没迁移」这类问题。
+- **失败留痕**：测试报告与 jar 作为 artifact 上传（保留 7 天）；冒烟失败时自动 dump `docker compose logs`。
+- **并发控制**：`concurrency` + `cancel-in-progress`，同一分支新提交会取消旧流水线。
+- **最小权限**：`permissions: contents: read`。
+
+本地模拟 CI 步骤：
+
+```bash
+# 后端
+cd backend && ./mvnw -B -ntp verify
+
+# 镜像与冒烟
+docker compose build
+docker compose up -d --wait
+curl -fsS http://127.0.0.1:8080/api/db-check
+docker compose down -v
+```
+
+> 本机若有 MySQL 占用 8080/3306，先用 `.env` 改 `APP_PORT`，或使用 `APP_PORT=18080 docker compose up -d --wait`。
+

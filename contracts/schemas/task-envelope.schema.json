@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlab.local/schemas/task-envelope.schema.json",
+  "title": "TaskEnvelope",
+  "description": "任务信封：平台分配给 worker 的一条单实例工作项。对应 `POST /api/tasks/claim` 命中任务时的 200 响应体。一个信封 = 一个 SWE-bench 实例（粒度由 payload.instance_id 决定），任务自包含，worker 不需要回查平台即可执行。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_id", "agent_config_id", "executor", "payload", "lease_seconds"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "平台生成的任务编号（UUID）。worker 必须在 heartbeat / complete 的路径中原样回传。这是平台侧的唯一标识，不要用它推导 instance_id。"
+    },
+    "agent_config_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "agent 配置的唯一编号，指向平台配置库中的一个条目，需通过 `GET /api/agent-configs/{id}` 解析。本轮 worker 不解析该编号，仅回显到日志。"
+    },
+    "executor": {
+      "$ref": "capability.schema.json#/$defs/executor"
+    },
+    "payload": {
+      "$ref": "#/$defs/swebench_payload"
+    },
+    "lease_seconds": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "租约时长（秒），自平台分配该任务起算。worker 需在此期间内完成任务，或按心跳间隔续租；租约到期后任务不再属于该 worker，后续 heartbeat / complete 返回 410。"
+    }
+  },
+  "$defs": {
+    "swebench_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "SWE-bench 实例载荷，服务于 `swebench_generate`。字段即 worker 执行所需的最小运行集：`instance_id` / `image` / `problem_statement` / `eval_script` 驱动容器与 Agent，`test_patch` / `test_files` 用于把测试文件排除出补丁，`FAIL_TO_PASS` / `PASS_TO_PASS` 供后续判分使用。平台不下发 gold `patch` 字段。",
+      "required": [
+        "instance_id",
+        "image",
+        "problem_statement",
+        "eval_script",
+        "test_patch",
+        "test_files",
+        "FAIL_TO_PASS",
+        "PASS_TO_PASS"
+      ],
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+-[0-9]+$",
+          "examples": ["astropy__astropy-12907"],
+          "description": "SWE-bench 实例编号，形如 `<owner>__<repo>-<pr_number>`。同时作为容器名的一部分与结果记录的键，因此格式受约束。"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "examples": ["swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest"],
+          "description": "执行该实例的 Docker 镜像全名。worker 直接 `docker run` 这个镜像，不从 instance_id 推导，因此必须由平台给出。镜像缺失时由 worker 自行拉取。"
+        },
+        "problem_statement": {
+          "type": "string",
+          "minLength": 1,
+          "description": "issue 正文，作为 Agent 的任务输入。"
+        },
+        "eval_script": {
+          "type": "string",
+          "minLength": 1,
+          "description": "官方评测脚本。worker 只从中提取 conda 环境激活前缀（`source …` / `conda activate …` / `cd /testbed`）作为容器内命令前缀，不执行整个脚本。"
+        },
+        "test_patch": {
+          "type": "string",
+          "description": "测试补丁（unified diff）。worker 从中解析测试文件路径，确保这些路径不被计入 `model_patch`。允许空串。"
+        },
+        "test_files": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "测试文件路径列表，与 `test_patch` 解析结果合并后用于排除。允许为空数组：部分 SWE-bench 记录没有该字段，此时排除只依赖 `test_patch`。"
+        },
+        "FAIL_TO_PASS": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "修复后应从失败转为通过的测试用例标识。本轮 `swebench_generate` 不读取，随信封下发以便下一轮判分任务复用同一载荷。"
+        },
+        "PASS_TO_PASS": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "修复后必须保持通过的测试用例标识。本轮 `swebench_generate` 不读取。"
+        }
+      }
+    }
+  }
+}

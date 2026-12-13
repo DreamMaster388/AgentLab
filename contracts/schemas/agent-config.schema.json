@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlab.local/schemas/agent-config.schema.json",
+  "title": "AgentConfigResponse",
+  "description": "agent 配置：`GET /api/agent-configs/{agent_config_id}` 的响应体。任务信封只带 `agent_config_id`，worker 用该编号从平台解析出这份配置。配置只覆盖 worker 执行需要的维度（工具集、安全开关、上下文治理），模型与提示词等其它维度不在本轮范围内；所有字段可缺省，worker 对缺失字段回退到本地默认值。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["agent_config_id", "config"],
+  "properties": {
+    "agent_config_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "配置编号，与请求路径和任务信封中的 `agent_config_id` 一致。worker 应校验两者相同，不一致说明平台侧数据错乱。"
+    },
+    "config": {
+      "$ref": "#/$defs/config"
+    }
+  },
+  "$defs": {
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "配置内容。每个字段都可缺省，缺省值见各字段说明；worker 不做 fail-fast，缺什么用默认。",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+          },
+          "default": ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
+          "description": "启用的工具列表，顺序无关。只列容器内可用工具，不包含仅 Web 入口使用的 `AskUser`。空数组视为配置错误（Agent 无可用工具），worker 应报错而非回退默认值。"
+        },
+        "path_guard": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启用路径守卫，禁止写入仓库之外的路径。容器隔离场景下通常保持开启。"
+        },
+        "kernel_sandbox": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否启用内核级沙箱（landlock / bwrap）。容器内执行时通常无意义，可作为关闭项下发。"
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 128000,
+          "description": "上下文窗口大小（token），用于摘要触发判断。"
+        },
+        "compression_threshold": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.8,
+          "description": "摘要触发阈值：`锚点 + 新增估算 > window × compression_threshold` 时触发摘要。"
+        },
+        "truncation": {
+          "$ref": "#/$defs/truncation"
+        },
+        "summary": {
+          "$ref": "#/$defs/summary"
+        },
+        "recall": {
+          "$ref": "#/$defs/recall"
+        }
+      }
+    },
+    "truncation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "工具输出截断。缺省关闭。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用工具输出中间截断。"
+        },
+        "threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "触发截断的字符阈值；仅当裁剪结果严格短于原文时才替换。"
+        },
+        "head_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1500,
+          "description": "保留的头部字符数。"
+        },
+        "tail_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 500,
+          "description": "保留的尾部字符数。`head_chars + tail_chars` 不得大于 `threshold`。"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "历史摘要。缺省关闭。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否启用较早轮次的摘要压缩。"
+        },
+        "keep_rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "保留区轮数上限；可见 assistant 数不足 2 时不摘要。"
+        }
+      }
+    },
+    "recall": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "历史召回。缺省关闭。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否注册 `Recall` 工具，允许模型按历史下标取回被截断的原文。"
+        }
+      }
+    }
+  }
+}
