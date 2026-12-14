@@ -36,23 +36,29 @@ class TaskSchemaIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("迁移历史里有建 task 表的第二条脚本，且执行成功")
+    @DisplayName("迁移历史里有建 task 表的脚本，且执行成功")
     void migrationHistoryContainsTaskMigration() {
         List<Map<String, Object>> history = jdbcTemplate.queryForList(
                 "select version, description, success from flyway_schema_history order by installed_rank");
 
-        assertThat(history).hasSize(2);
-        assertThat(history.get(1).get("version")).isEqualTo("2");
-        assertThat(String.valueOf(history.get(1).get("description")).toLowerCase()).contains("task");
-        assertThat(isSuccess(history.get(1).get("success"))).isTrue();
+        assertThat(history).isNotEmpty();
+        Map<String, Object> taskMigration = history.stream()
+                .filter(row -> "2".equals(String.valueOf(row.get("version"))))
+                .findFirst()
+                .orElseThrow();
+        assertThat(String.valueOf(taskMigration.get("description")).toLowerCase()).contains("task");
+        assertThat(isSuccess(taskMigration.get("success"))).isTrue();
+        assertThat(history).allSatisfy(row -> assertThat(isSuccess(row.get("success"))).isTrue());
     }
 
     @Test
-    @DisplayName("task 表七列的类型、可空性与主键符合规格")
+    @DisplayName("task 表的固有列与领取归属列的类型、可空性与主键符合规格")
     void taskColumnsMatchSpec() {
         Map<String, Map<String, Object>> columns = columnsOf("task");
 
-        assertThat(columns).hasSize(7);
+        assertThat(columns).hasSize(10);
+        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at");
+        assertThat(columns).doesNotContainKey("lease_seconds");
 
         Map<String, Object> id = columns.get("task_id");
         assertThat(id).as("主键列存在").isNotNull();
@@ -123,7 +129,8 @@ class TaskSchemaIntegrationTest {
                         + "where tc.table_schema = database() and tc.table_name = 'task' "
                         + " and tc.constraint_type = 'CHECK'");
 
-        assertThat(checks).hasSize(2);
+        assertThat(checks).extracting(row -> row.get("constraint_name"))
+                .contains("chk_task_status", "chk_task_executor");
         String clauses = checks.stream()
                 .map(row -> String.valueOf(row.get("check_clause")))
                 .reduce("", (a, b) -> a + " " + b);
