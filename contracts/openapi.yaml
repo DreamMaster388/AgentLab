@@ -168,7 +168,7 @@ paths:
             type: string
             minLength: 1
             maxLength: 128
-          example: full
+          example: 9f2b7c41-3d68-4a5e-8b17-2c6d4e9f0a53
       responses:
         '200':
           description: 配置存在

@@ -30,13 +30,20 @@ public class TestcontainersConfiguration {
                 .withDatabaseName("agentlab")
                 .withUsername("agentlab")
                 .withPassword("agentlab")
+                // 数据目录放内存盘：磁盘小文件 fsync 慢时（每次 40-100ms），
+                // MySQL 初始化数据目录会从秒级劣化到分钟级；测试容器重启即丢数据无妨
+                .withTmpFs(java.util.Map.of("/var/lib/mysql", "rw"))
                 // 首次启动需初始化数据目录，慢盘/冷镜像下可能超过默认 120s
                 .withStartupTimeoutSeconds(240)
                 .withConnectTimeoutSeconds(30)
                 .withCommand(
                         "--character-set-server=utf8mb4",
                         "--collation-server=utf8mb4_general_ci",
-                        "--default-time-zone=+08:00"
+                        "--default-time-zone=+08:00",
+                        // 测试容器不需要崩溃恢复能力：关掉日志刷盘、双写缓冲与 binlog
+                        "--innodb-flush-log-at-trx-commit=0",
+                        "--innodb-doublewrite=0",
+                        "--skip-log-bin"
                 );
     }
 }

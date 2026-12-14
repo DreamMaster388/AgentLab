@@ -47,6 +47,13 @@
             <version>${mybatis-plus.version}</version>
         </dependency>
 
+        <!-- 3.5.9 起分页插件（PaginationInnerInterceptor）拆到独立模块，需显式引入 -->
+        <dependency>
+            <groupId>com.baomidou</groupId>
+            <artifactId>mybatis-plus-jsqlparser</artifactId>
+            <version>${mybatis-plus.version}</version>
+        </dependency>
+
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>

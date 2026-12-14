@@ -52,6 +52,11 @@ target/
 !**/mvnw.cmd
 .mvn/timing.properties
 
+# 项目内 Maven 本地仓库与 wrapper 缓存
+# 家目录不可写时用它替代 ~/.m2，内容为由依赖构成的构建缓存，不入库
+.m2repo/
+.mvnuser/
+
 # 构建/运行产物
 *.hprof
 hs_err_pid*
