@@ -114,27 +114,48 @@ jobs:
           set -euo pipefail
           base="http://127.0.0.1:${APP_PORT}"
 
-          echo '--- /api/ping ---'
-          curl -fsS "$base/api/ping" | tee /tmp/ping.json
-          echo
-          grep -q '"data":"pong"' /tmp/ping.json
-
-          echo '--- /api/db-check ---'
-          curl -fsS "$base/api/db-check" | tee /tmp/dbcheck.json
-          echo
-          grep -q '"database":"agentlab"' /tmp/dbcheck.json
-          grep -q '"userCount":2' /tmp/dbcheck.json
-
-          echo '--- /api/users ---'
-          curl -fsS "$base/api/users" | tee /tmp/users.json
-          echo
-          grep -q '"username":"admin"' /tmp/users.json
-          grep -q '"username":"guest"' /tmp/users.json
-
           echo '--- /actuator/health ---'
           curl -fsS "$base/actuator/health" | tee /tmp/health.json
           echo
           grep -q '"status":"UP"' /tmp/health.json
+
+          echo '--- POST /api/admin/agent-configs ---'
+          curl -fsS -X POST "$base/api/admin/agent-configs" \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"smoke","description":"ci smoke","config":{"tools":["Read"],"ci_marker":"smoke"}}' \
+            | tee /tmp/create.json
+          echo
+          grep -q '"code":0' /tmp/create.json
+          id="$(sed -n 's/.*"agent_config_id":"\([^"]*\)".*/\1/p' /tmp/create.json)"
+          test -n "$id"
+          echo "created id: $id"
+
+          echo '--- GET /api/admin/agent-configs (列表可见) ---'
+          curl -fsS "$base/api/admin/agent-configs?keyword=smoke" | tee /tmp/list.json
+          echo
+          grep -q "\"agent_config_id\":\"$id\"" /tmp/list.json
+          grep -q '"total":1' /tmp/list.json
+
+          echo '--- GET /api/agent-configs/{id} (worker 视图) ---'
+          curl -fsS "$base/api/agent-configs/$id" | tee /tmp/worker.json
+          echo
+          grep -q "\"agent_config_id\":\"$id\"" /tmp/worker.json
+          grep -q '"ci_marker":"smoke"' /tmp/worker.json
+          if grep -q '"name"' /tmp/worker.json; then
+            echo "worker 视图不应含管理元数据" >&2
+            exit 1
+          fi
+
+          echo '--- DELETE /api/admin/agent-configs/{id} ---'
+          curl -fsS -X DELETE "$base/api/admin/agent-configs/$id" | tee /tmp/delete.json
+          echo
+          grep -q '"code":0' /tmp/delete.json
+
+          echo '--- 删除后再取应为 404 ---'
+          status="$(curl -s -o /tmp/after-delete.json -w '%{http_code}' "$base/api/agent-configs/$id")"
+          echo "status: $status"
+          test "$status" = "404"
+          grep -q '"detail"' /tmp/after-delete.json
 
       - name: Dump logs on failure
         if: failure()

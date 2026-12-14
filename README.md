@@ -19,7 +19,7 @@
 cp .env.example .env          # 可选，按需修改端口/密码
 docker compose up -d --build
 docker compose ps             # 等两个服务都变成 healthy
-curl http://127.0.0.1:8080/api/db-check
+curl http://127.0.0.1:8080/actuator/health
 ```
 
 常用命令：
@@ -44,15 +44,15 @@ docker compose down -v             # 连同数据卷一起删除（清空数据�
 ```
 backend/src/main/java/com/agentlab
 ├── AgentLabApplication.java      # 启动类
-├── common/ApiResponse.java       # 统一响应体
-├── controller/                   # HealthController / DemoUserController
-├── entity/DemoUser.java
-└── mapper/DemoUserMapper.java
+├── common/                       # 统一响应体
+├── controller/                   # 按调用方分包：admin/ 面向管理端，worker/ 面向 worker
+├── entity/
+├── mapper/
+└── service/
 backend/src/main/resources
 ├── application.yaml              # 数据源、Flyway、MyBatis-Plus、Actuator 配置
 └── db/migration                  # Flyway 迁移脚本（版本化，启动时自动执行）
-    ├── V1__create_demo_user.sql
-    └── V2__seed_demo_user.sql
+    └── V1__create_agent_config.sql
 ```
 
 ### 数据库与版本管理（Flyway）
@@ -80,8 +80,8 @@ backend/src/main/resources
 
 ```bash
 # 1. 新建脚本，版本号递增
-cat > backend/src/main/resources/db/migration/V3__add_user_status.sql <<'SQL'
-ALTER TABLE demo_user ADD COLUMN status TINYINT NOT NULL DEFAULT 1 COMMENT '状态' AFTER email;
+cat > backend/src/main/resources/db/migration/V2__add_agent_config_enabled.sql <<'SQL'
+ALTER TABLE agent_config ADD COLUMN enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用' AFTER description;
 SQL
 # 2. 重启应用即自动执行
 ```
@@ -110,15 +110,19 @@ mvn spring-boot:run
 
 ```
 backend/src/test/java/com/agentlab
-├── TestcontainersConfiguration.java   # MySQL 容器定义 + @ServiceConnection
-├── AgentLabApplicationTests.java      # 上下文加载冒烟测试
-└── DemoUserIntegrationTest.java       # Flyway 迁移 / 种子数据 / HTTP 接口
+├── TestcontainersConfiguration.java          # MySQL 容器定义 + @ServiceConnection
+├── AgentLabApplicationTests.java             # 上下文加载冒烟测试
+├── AgentConfigSchemaIntegrationTest.java     # 迁移脚本 / 表结构 / demo 已清场
+├── AdminAgentConfigCreateAndDetailIntegrationTest.java
+├── AdminAgentConfigListIntegrationTest.java
+├── AdminAgentConfigDeleteIntegrationTest.java
+└── WorkerAgentConfigViewIntegrationTest.java
 ```
 
 ```bash
 cd backend
 mvn test                            # 需要可用的 Docker 守护进程
-mvn test -Dtest=DemoUserIntegrationTest
+mvn test -Dtest=AgentConfigSchemaIntegrationTest
 ```
 
 实现要点：
@@ -127,6 +131,7 @@ mvn test -Dtest=DemoUserIntegrationTest
 - 容器数据库名固定为 `agentlab`，与生产一致，因此 Flyway 迁移脚本是在真实 schema 下被验证的。
 - 通过 `@Import(TestcontainersConfiguration.class)` 共享配置；各测试类统一使用 `webEnvironment = RANDOM_PORT`，这样两个测试类复用同一个 Spring 上下文，只启动一个容器。
 - 容器启动超时放宽到 240s（`withStartupTimeoutSeconds`），避免冷镜像初始化数据目录较慢时误判失败。
+- 数据目录挂内存盘（`withTmpFs("/var/lib/mysql")`），并关闭 `innodb-flush-log-at-trx-commit` / `innodb-doublewrite` / binlog。测试容器不需要崩溃恢复能力，而 MySQL 初始化数据目录是几万次 4K 同步写——在慢盘上每次 fsync 可达 40–100ms，不优化时单个容器启动就要一分钟以上。实测同一台机器：默认 69s，加参数 15s，再加内存盘 8s。
 - `testcontainers.version` 在 `pom.xml` 中覆盖为 `1.21.4`：Boot 3.3.5 BOM 默认的 1.19.8 内嵌 docker-java 使用 Docker API `1.32`，会被 Docker 25+（最低 API `1.44`）拒绝。
 
 > 若 CI 环境用 rootless Docker 或远程 Docker，可通过 `DOCKER_HOST` / `TESTCONTAINERS_RYUK_DISABLED` 等标准环境变量调整。
@@ -151,19 +156,30 @@ backend
 
 ### 接口
 
+管理端（`controller/admin`，响应统一包 `{code, message, data}`）：
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/ping` | 连通性探测 |
-| GET | `/api/db-check` | 数据库连接信息校验 |
-| GET | `/api/users` | 用户列表 |
-| GET | `/api/users/{id}` | 用户详情 |
+| POST | `/api/admin/agent-configs` | 新增配置，返回 201 与完整管理视图 |
+| GET | `/api/admin/agent-configs` | 分页列表，只出元数据；支持 `page` / `size` / `keyword` |
+| GET | `/api/admin/agent-configs/{id}` | 配置详情，含 `config` |
+| DELETE | `/api/admin/agent-configs/{id}` | 物理删除 |
+
+worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": "..."}`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
+
+探针：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
 | GET | `/actuator/health` | 健康检查 |
 
 ### 验证
 
 ```bash
-curl http://127.0.0.1:8080/api/ping
-curl http://127.0.0.1:8080/api/db-check
 curl http://127.0.0.1:8080/actuator/health
 ```
 
@@ -173,8 +189,8 @@ curl http://127.0.0.1:8080/actuator/health
 
 | Job | 内容 | 说明 |
 | --- | --- | --- |
-| `Backend Test` | `./mvnw verify` | 编译 + 5 个测试（含 Testcontainers 真实 MySQL 集成测试） |
-| `Compose Smoke Test` | `docker compose build/up --wait` + 接口断言 | 校验 Dockerfile、compose 编排、MySQL 联调、4 个接口 |
+| `Backend Test` | `./mvnw verify` | 编译 + 全部测试（含 Testcontainers 真实 MySQL 集成测试） |
+| `Compose Smoke Test` | `docker compose build/up --wait` + 接口断言 | 校验 Dockerfile、compose 编排、MySQL 联调与配置接口链路 |
 | `Frontend Check` | 检测到 `frontend/package.json` 才执行 | 目前目录为空，自动跳过 |
 
 设计要点：
@@ -183,7 +199,7 @@ curl http://127.0.0.1:8080/actuator/health
 - **依赖缓存**：`actions/setup-java` 的 `cache: maven` 缓存 `~/.m2`，`cache-dependency-path` 指向 `backend/pom.xml`。
 - **不重复构建镜像**：镜像构建与冒烟合并到 `compose-smoke`，用一次 `docker compose build` 同时验证 Dockerfile 可构建性与编排正确性。
 - **镜像卫生检查**：断言运行用户为 `app`（非 root）、`/app/app.jar` 存在。
-- **冒烟断言**：不只比 HTTP 200，还校验响应体内容（`pong`、`database=agentlab`、`userCount=2`、`admin`/`guest`、`status=UP`），能发现「服务起来了但数据没迁移」这类问题。
+- **冒烟断言**：不只比 HTTP 200，还走完一条真实链路（新建配置 → 列表可见 → worker 视图可取 → 删除 → 再取 404），能发现「服务起来了但表没迁移」这类问题。
 - **失败留痕**：测试报告与 jar 作为 artifact 上传（保留 7 天）；冒烟失败时自动 dump `docker compose logs`。
 - **并发控制**：`concurrency` + `cancel-in-progress`，同一分支新提交会取消旧流水线。
 - **最小权限**：`permissions: contents: read`。
@@ -197,7 +213,7 @@ cd backend && ./mvnw -B -ntp verify
 # 镜像与冒烟
 docker compose build
 docker compose up -d --wait
-curl -fsS http://127.0.0.1:8080/api/db-check
+curl -fsS http://127.0.0.1:8080/actuator/health
 docker compose down -v
 ```
 

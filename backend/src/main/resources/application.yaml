@@ -50,6 +50,9 @@ mybatis-plus:
     db-config:
       id-type: auto
 
+# 对外 JSON 一律 snake_case，与 contracts 里的 worker 契约一致
+spring.jackson.property-naming-strategy: SNAKE_CASE
+
 management:
   endpoints:
     web:
