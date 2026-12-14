@@ -14,7 +14,7 @@
 
 ## 任务记录（task record）
 
-与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集就是任务的七个字段，不含 `lease_seconds`。
+与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的七个固有字段（`task_id`、`agent_config_id`、`executor`、`payload`、`status`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。
 
 避免使用：任务实体、任务行。
 
@@ -26,13 +26,31 @@
 
 ## 待领取队列（pending queue）
 
-`task` 表中 `status = 'pending'` 的行。claim 按 `created_at` 升序（FIFO）取最老的一条，不引入独立队列表或消息中间件；本轮只创建与查看，不实现 claim。
+`task` 表中 `status = 'pending'` 的行。claim 按 `created_at` 升序、`task_id` 升序（全局 FIFO，不按执行器分组）取最老的一条，不引入独立队列表或消息中间件。
 
 避免使用：任务池、消息队列（会与 MQ 混淆）。
 
+## 领取（claim）
+
+worker 用 `POST /api/tasks/claim` 上报能力、从待领取队列里取走一条任务的完整动作：选中一条 `pending` 行、把它改成 `claimed` 并写入 `worker_id` / `claimed_at` / `lease_expires_at`，返回任务信封。选取与状态更新在同一个短事务内完成，选取语句带 `FOR UPDATE SKIP LOCKED` 且只取主键，因此并发领取时一条任务最多被分配一次。
+
+选取只取主键、再在同一事务内按主键回读整行：一次取全列会让执行计划退化，`SKIP LOCKED` 的跳过能力随之失效。改领取 SQL 时必须保证计划显示 `Using index`。
+
+「领取」是一次请求的结果；「待领取队列」是这些行的集合；下发出去的形状叫「任务信封」。长轮询也属于领取的一部分，它只影响「什么时候再试一次」，不影响一次领取的原子性。
+
+避免使用：领取任务接口、抢任务（后者暗示失败方要重试，claim 的做法是跳过被锁行）。
+
+## 长轮询（long polling）
+
+`POST /api/tasks/claim` 在无任务时挂起请求的机制。请求内循环：先立即尝试一次领取，失败则等待固定 5s 再试，直到 `wait_seconds` 用尽返回 204；`wait_seconds = 0` 只试一次、立即返回。扫描周期硬编码 5s，不做后台扫描线程，也不做任务入队通知。
+
+「挂起」期间不持有数据库连接，也不持有任何行锁。并发领取偶发死锁（改 `status` 会动队列索引的首列），尝试层做有界重试，重试耗尽才翻译成 503。
+
+避免使用：轮询扫描（会与后台扫描混淆）、等待队列。
+
 ## 任务状态（task status）
 
-`task.status` 的取值：`pending` / `claimed` / `succeeded` / `failed` / `expired`，与 `contracts/openapi.yaml` 的任务生命周期一致。本轮创建只产生 `pending`；其余取值由后续 claim/complete 轮写入。
+`task.status` 的取值：`pending` / `claimed` / `succeeded` / `failed` / `expired`，与 `contracts/openapi.yaml` 的任务生命周期一致。任务创建只产生 `pending`，领取写入 `claimed`；`succeeded` / `failed` / `expired` 由后续 complete 与租约到期轮写入，本轮不产生。
 
 避免使用：任务阶段、任务结果（结果另有「执行结果」）。
 
@@ -40,13 +58,15 @@
 
 worker 上报给平台的能力声明，结构由 `schemas/capability.schema.json` 定义，即 claim 请求体本身（`worker_id` + `executors` + 可选 `wait_seconds`）。capability 不包含资源维度（CPU/GPU/磁盘），平台只按 `executors` 匹配派发。
 
+平台按 schema 严格校验：缺 `worker_id` / `executors`、`executors` 为空或含非法执行器、`wait_seconds` 越出 `[0, 60]`、出现未知字段，一律 400，不夹紧、不忽略。`wait_seconds` 缺省 30，允许小数，向下取整到毫秒作为挂起截止点。
+
 避免使用：worker 画像、能力画像。
 
 ## 执行器（executor）
 
 worker 内按任务类型分派的执行单元，取值为 `swebench_generate` 或 `swebench_judge`。一个 worker 进程可同时启用多个执行器，并在 claim 时上报；平台只分配 `executor` 落在该 worker `executors` 里的任务。
 
-本轮任务创建只产生 `swebench_generate`；`swebench_judge` 已在枚举与载荷字段中预留，claim/complete 也尚未实现。
+本轮任务创建只产生 `swebench_generate`；`swebench_judge` 已在枚举与载荷字段中预留，claim 时按 `executors` 匹配但队列里可能暂无此类任务。
 
 避免使用：任务类型（指代协议字段 `executor` 的取值时）、工具（会与 Agent 的 Tool 混淆）。
 
@@ -68,9 +88,11 @@ complete 结果只带核心字段：`instance_id`、`model_patch`、`error`、`s
 
 ## 租约（lease）
 
-平台授予某个 worker 独占执行某任务的时限，单位秒，随任务信封的 `lease_seconds` 下发。worker 执行期间通过心跳续租；租约到期后任务标记 expired，迟到的 heartbeat 与 complete 返回 410。
+平台授予某个 worker 独占执行某任务的时限，默认 60 秒（配置项 `agentlab.claim.lease-seconds`），随任务信封的 `lease_seconds` 下发，同时落成任务记录的 `lease_expires_at`（`claimed_at + lease_seconds`，由数据库时钟计算）。worker 执行期间通过心跳续租；租约到期后任务标记 expired，迟到的 heartbeat 与 complete 返回 410。
 
-claim/complete 轮**到期不自动重投**，是否重新入队由平台决定。
+`lease_seconds` 本身不落库：它是领取时的租约参数，不是任务固有属性；能从 `lease_expires_at - claimed_at` 推出的东西不再存一份。
+
+claim 轮**到期不自动重投**，是否重新入队由平台决定。
 
 避免使用：超时（会与 worker 本地的 `task_timeout` 混淆）、锁定。
 
@@ -126,6 +148,8 @@ complete 请求体不嵌套 `result` 子对象，执行器产出的字段直接�
 
 ## 本轮范围（this round）
 
-任务创建与管理端查询的交付范围：管理员选已有 agent 配置创建 SWE-bench 生成任务，任务进入待领取队列；管理端分页查看列表与详情；被任务引用的配置禁止删除。明确不在本轮：worker 的 claim / heartbeat / complete、前端页面、任务取消/删除、判分自动入队、租约到期重投。
+任务领取的交付范围：worker 用 `POST /api/tasks/claim` 按自己声明的 `executors` 从待领取队列领取一条任务，并发领取时同一条最多分配一次；长轮询按固定 5s 扫描周期在请求内挂起，`wait_seconds` 用尽返回 204；`lease_seconds` 默认 60。明确不在本轮：heartbeat / complete、worker 注册、租约到期自动重投、前端页面、任务取消/删除、判分自动入队、能力缓存与限流。
+
+上一轮（任务创建与管理端查询）已交付：任务创建、管理端列表与详情、被引用配置禁止删除。
 
 避免使用：MVP、最小可用版本（过泛）。
