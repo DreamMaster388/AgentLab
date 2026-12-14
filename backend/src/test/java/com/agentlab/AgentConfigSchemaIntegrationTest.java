@@ -31,18 +31,17 @@ class AgentConfigSchemaIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("迁移历史只有建配置表这一条，没有 demo 相关记录")
+    @DisplayName("迁移历史里第一条是建配置表，第二条是建任务表，没有 demo 相关记录")
     void migrationHistoryContainsOnlyAgentConfig() {
         List<Map<String, Object>> history = jdbcTemplate.queryForList(
                 "select version, description, success from flyway_schema_history order by installed_rank");
 
-        assertThat(history)
-                .as("迁移历史应只有一条建 agent_config 表的脚本")
-                .hasSize(1);
+        assertThat(history).hasSize(2);
         assertThat(history.getFirst().get("version")).isEqualTo("1");
         assertThat(String.valueOf(history.getFirst().get("description")))
                 .contains("agent config");
         assertThat(isSuccess(history.getFirst().get("success"))).isTrue();
+        assertThat(history.get(1).get("version")).isEqualTo("2");
     }
 
     @Test

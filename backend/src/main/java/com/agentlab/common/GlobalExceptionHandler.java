@@ -36,6 +36,16 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.NOT_FOUND, ex.getMessage(), handlerMethod);
     }
 
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<Object> handleConflict(ConflictException ex, HandlerMethod handlerMethod) {
+        return error(HttpStatus.CONFLICT, ex.getMessage(), handlerMethod);
+    }
+
+    @ExceptionHandler(BadRequestException.class)
+    public ResponseEntity<Object> handleBadRequest(BadRequestException ex, HandlerMethod handlerMethod) {
+        return error(HttpStatus.BAD_REQUEST, ex.getMessage(), handlerMethod);
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Object> handleInvalidBody(MethodArgumentNotValidException ex, HandlerMethod handlerMethod) {
         String message = ex.getBindingResult().getFieldErrors().stream()

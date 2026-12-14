@@ -1,5 +1,6 @@
 package com.agentlab.service;
 
+import com.agentlab.common.ConflictException;
 import com.agentlab.dto.AdminAgentConfigSummary;
 import com.agentlab.dto.AdminAgentConfigView;
 import com.agentlab.dto.CreateAgentConfigRequest;
@@ -9,6 +10,7 @@ import com.agentlab.mapper.AgentConfigMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +28,8 @@ import java.util.UUID;
 public class AgentConfigService {
 
     private final AgentConfigMapper agentConfigMapper;
+
+    private final TaskService taskService;
 
     @Transactional
     public AdminAgentConfigView create(CreateAgentConfigRequest request) {
@@ -95,9 +99,28 @@ public class AgentConfigService {
      * 物理删除；行不存在时返回 {@code false}，由控制器翻译成 404。
      *
      * <p>返回受影响行数而不是「先查再删」，避免两步之间的竞态。
+     *
+     * <p>删除前先统计引用该配置的任务数：存在引用即抛 {@link ConflictException}（409，
+     * 文案带数量）。并发撞车时（统计时还没有任务、删除瞬间新任务插入）由
+     * {@code ON DELETE RESTRICT} 外键拒绝删除，这里捕获该异常并同样翻译成 409。
+     * 因此本方法刻意<b>不</b>包在单个事务里：两次调用各走自己的事务，
+     * 让外键在数据库侧兜底，而不是在应用侧假装原子。
      */
-    @Transactional
     public boolean delete(String agentConfigId) {
-        return agentConfigMapper.deleteById(agentConfigId) > 0;
+        long referencing = taskService.countByAgentConfigId(agentConfigId);
+        if (referencing > 0) {
+            throw referencedByTasks(referencing);
+        }
+
+        try {
+            return agentConfigMapper.deleteById(agentConfigId) > 0;
+        } catch (DataIntegrityViolationException ex) {
+            // 撞车：统计之后、删除之前有新任务插进来，外键兜底拒绝
+            throw referencedByTasks(taskService.countByAgentConfigId(agentConfigId));
+        }
+    }
+
+    private static ConflictException referencedByTasks(long count) {
+        return new ConflictException("agent 配置已被 " + count + " 个任务引用，禁止删除");
     }
 }

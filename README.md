@@ -44,15 +44,18 @@ docker compose down -v             # 连同数据卷一起删除（清空数据�
 ```
 backend/src/main/java/com/agentlab
 ├── AgentLabApplication.java      # 启动类
-├── common/                       # 统一响应体
+├── common/                       # 统一响应体与错误
 ├── controller/                   # 按调用方分包：admin/ 面向管理端，worker/ 面向 worker
+├── dto/
 ├── entity/
 ├── mapper/
+├── validation/                   # 手写请求体校验器（SWE-bench 载荷）
 └── service/
 backend/src/main/resources
 ├── application.yaml              # 数据源、Flyway、MyBatis-Plus、Actuator 配置
 └── db/migration                  # Flyway 迁移脚本（版本化，启动时自动执行）
-    └── V1__create_agent_config.sql
+    ├── V1__create_agent_config.sql
+    └── V2__create_task.sql
 ```
 
 ### 数据库与版本管理（Flyway）
@@ -88,6 +91,15 @@ SQL
 
 已经执行过的脚本不要修改内容（`validate-on-migrate` 会报 checksum 不一致）；需要修复时请新增一个版本脚本。
 
+现有迁移：
+
+| 版本 | 脚本 | 内容 |
+| --- | --- | --- |
+| V1 | `V1__create_agent_config.sql` | `agent_config` 表：UUID 主键、名称/描述、JSON 配置列、两个时间戳 |
+| V2 | `V2__create_task.sql` | `task` 表：UUID 主键、配置外键（`ON DELETE RESTRICT`）、`executor`、JSON `payload`、`status`、两个时间戳；队列索引 `(status, executor, created_at)`、列表索引 `created_at`、状态与执行器各一条 CHECK |
+
+`task` 表刻意不含 `worker_id` / `lease_seconds` / 结果字段：这些属于 claim/complete 轮，届时另加迁移。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+
 手动建库（仅当不想用自动建库时）：
 
 ```bash
@@ -116,7 +128,11 @@ backend/src/test/java/com/agentlab
 ├── AdminAgentConfigCreateAndDetailIntegrationTest.java
 ├── AdminAgentConfigListIntegrationTest.java
 ├── AdminAgentConfigDeleteIntegrationTest.java
-└── WorkerAgentConfigViewIntegrationTest.java
+├── AgentConfigDeleteProtectionIntegrationTest.java
+├── WorkerAgentConfigViewIntegrationTest.java
+├── TaskSchemaIntegrationTest.java            # task 表结构、外键、索引、CHECK
+├── TaskCreateIntegrationTest.java            # 任务创建、载荷严格校验、配置不存在
+└── TaskListAndDetailIntegrationTest.java     # 任务列表分页与详情
 ```
 
 ```bash
@@ -163,7 +179,19 @@ backend
 | POST | `/api/admin/agent-configs` | 新增配置，返回 201 与完整管理视图 |
 | GET | `/api/admin/agent-configs` | 分页列表，只出元数据；支持 `page` / `size` / `keyword` |
 | GET | `/api/admin/agent-configs/{id}` | 配置详情，含 `config` |
-| DELETE | `/api/admin/agent-configs/{id}` | 物理删除 |
+| DELETE | `/api/admin/agent-configs/{id}` | 物理删除；被任务引用时返回 409 |
+| POST | `/api/admin/tasks` | 新增任务，返回 201 与任务管理视图（含 `payload`） |
+| GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
+| GET | `/api/admin/tasks/{task_id}` | 任务详情，含完整 `payload` |
+
+任务接口的请求体与响应形状：
+
+- `POST /api/admin/tasks` 只认 `agent_config_id` 与 `payload`，其余字段（`executor`、`task_id`、`status`、`lease_seconds`）宽松忽略；`executor` 本轮固定 `swebench_generate`，`status` 固定 `pending`。
+- `payload` 按 `swebench_generate` 的八个字段严格校验（必填、类型、`instance_id` 格式、拒绝未知字段含 gold `patch`），不合规返回 400 包装体；引用的配置不存在返回 404 包装体。
+- 列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。
+
+配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
+
 
 worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": "..."}`）：
 
@@ -199,7 +227,7 @@ curl http://127.0.0.1:8080/actuator/health
 - **依赖缓存**：`actions/setup-java` 的 `cache: maven` 缓存 `~/.m2`，`cache-dependency-path` 指向 `backend/pom.xml`。
 - **不重复构建镜像**：镜像构建与冒烟合并到 `compose-smoke`，用一次 `docker compose build` 同时验证 Dockerfile 可构建性与编排正确性。
 - **镜像卫生检查**：断言运行用户为 `app`（非 root）、`/app/app.jar` 存在。
-- **冒烟断言**：不只比 HTTP 200，还走完一条真实链路（新建配置 → 列表可见 → worker 视图可取 → 删除 → 再取 404），能发现「服务起来了但表没迁移」这类问题。
+- **冒烟断言**：不只比 HTTP 200，还走完一条真实链路（新建配置 → 列表可见 → 新建任务 → 任务列表可见（且不含 `payload`）→ 任务详情可取 → worker 视图可取 → 删除被引用配置得 409 且文案含数量 → 另建无引用配置并删除成功 → 再取 404），能发现「服务起来了但表没迁移」这类问题。
 - **失败留痕**：测试报告与 jar 作为 artifact 上传（保留 7 天）；冒烟失败时自动 dump `docker compose logs`。
 - **并发控制**：`concurrency` + `cancel-in-progress`，同一分支新提交会取消旧流水线。
 - **最小权限**：`permissions: contents: read`。
