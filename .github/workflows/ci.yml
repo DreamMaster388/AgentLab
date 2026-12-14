@@ -136,6 +136,43 @@ jobs:
           grep -q "\"agent_config_id\":\"$id\"" /tmp/list.json
           grep -q '"total":1' /tmp/list.json
 
+          echo '--- POST /api/admin/tasks (建任务) ---'
+          cat > /tmp/task.json <<JSON
+          {"agent_config_id":"$id","payload":{
+            "instance_id":"astropy__astropy-12907",
+            "image":"swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
+            "problem_statement":"smoke: separability matrix of nested CompoundModels",
+            "eval_script":"#!/bin/bash\nset -uxo pipefail\n",
+            "test_patch":"",
+            "test_files":[],
+            "FAIL_TO_PASS":[],
+            "PASS_TO_PASS":[]}}
+          JSON
+          curl -fsS -X POST "$base/api/admin/tasks" \
+            -H 'Content-Type: application/json' \
+            --data-binary @/tmp/task.json | tee /tmp/task-created.json
+          echo
+          grep -q '"code":0' /tmp/task-created.json
+          grep -q '"status":"pending"' /tmp/task-created.json
+          grep -q '"executor":"swebench_generate"' /tmp/task-created.json
+          task_id="$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p' /tmp/task-created.json)"
+          test -n "$task_id"
+          echo "created task: $task_id"
+
+          echo '--- GET /api/admin/tasks (列表可见，不含 payload) ---'
+          curl -fsS "$base/api/admin/tasks?size=100" | tee /tmp/task-list.json
+          echo
+          grep -q "\"task_id\":\"$task_id\"" /tmp/task-list.json
+          if grep -q '"payload"' /tmp/task-list.json; then
+            echo "任务列表不应含 payload" >&2
+            exit 1
+          fi
+
+          echo '--- GET /api/admin/tasks/{task_id} (详情可取) ---'
+          curl -fsS "$base/api/admin/tasks/$task_id" | tee /tmp/task-detail.json
+          echo
+          grep -q '"astropy__astropy-12907"' /tmp/task-detail.json
+
           echo '--- GET /api/agent-configs/{id} (worker 视图) ---'
           curl -fsS "$base/api/agent-configs/$id" | tee /tmp/worker.json
           echo
@@ -146,13 +183,27 @@ jobs:
             exit 1
           fi
 
-          echo '--- DELETE /api/admin/agent-configs/{id} ---'
-          curl -fsS -X DELETE "$base/api/admin/agent-configs/$id" | tee /tmp/delete.json
-          echo
-          grep -q '"code":0' /tmp/delete.json
+          echo '--- DELETE /api/admin/agent-configs/{id} (被任务引用应为 409) ---'
+          status="$(curl -s -o /tmp/delete-conflict.json -w '%{http_code}' \
+            -X DELETE "$base/api/admin/agent-configs/$id")"
+          echo "status: $status"
+          test "$status" = "409"
+          grep -q '"code":409' /tmp/delete-conflict.json
+          grep -q '已被 1 个任务引用' /tmp/delete-conflict.json
 
-          echo '--- 删除后再取应为 404 ---'
-          status="$(curl -s -o /tmp/after-delete.json -w '%{http_code}' "$base/api/agent-configs/$id")"
+          echo '--- 另建无任务配置并删除成功 ---'
+          curl -fsS -X POST "$base/api/admin/agent-configs" \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"smoke-free","config":{}}' | tee /tmp/free-config.json
+          echo
+          free_id="$(sed -n 's/.*"agent_config_id":"\([^"]*\)".*/\1/p' /tmp/free-config.json)"
+          test -n "$free_id"
+          curl -fsS -X DELETE "$base/api/admin/agent-configs/$free_id" | tee /tmp/free-delete.json
+          echo
+          grep -q '"code":0' /tmp/free-delete.json
+
+          echo '--- 删除后 worker 视图应为 404 ---'
+          status="$(curl -s -o /tmp/after-delete.json -w '%{http_code}' "$base/api/agent-configs/$free_id")"
           echo "status: $status"
           test "$status" = "404"
           grep -q '"detail"' /tmp/after-delete.json
