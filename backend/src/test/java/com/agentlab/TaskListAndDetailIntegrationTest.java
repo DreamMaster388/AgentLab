@@ -56,6 +56,22 @@ class TaskListAndDetailIntegrationTest {
     }
 
     @Test
+    @DisplayName("非数字或超出 int 的分页参数返回 400 包装体，而不是 500")
+    void malformedPagingParamsReturn400() {
+        for (String param : List.of("page", "size")) {
+            ResponseEntity<Map> response = get("/api/admin/tasks?" + param + "=abc");
+
+            assertThat(response.getStatusCode()).as(param).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getBody()).as(param).containsEntry("code", 400);
+            assertThat(String.valueOf(response.getBody().get("message"))).as(param).contains(param);
+        }
+
+        ResponseEntity<Map> huge = get("/api/admin/tasks?page=99999999999");
+        assertThat(huge.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(huge.getBody()).containsEntry("code", 400);
+    }
+
+    @Test
     @DisplayName("列表项只有六个元数据字段，不含载荷与配置名")
     void listItemsAreMetadataOnly() {
         String configId = createConfig("列表元数据");

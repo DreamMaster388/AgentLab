@@ -9,6 +9,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -57,6 +58,15 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Object> handleUnreadableBody(HttpMessageNotReadableException ex, HandlerMethod handlerMethod) {
         return error(HttpStatus.BAD_REQUEST, "请求体不合法", handlerMethod);
+    }
+
+    /**
+     * 查询参数类型不匹配（如 {@code page=abc}）是调用方错误，不能落到 500。
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Object> handleTypeMismatch(MethodArgumentTypeMismatchException ex,
+                                                     HandlerMethod handlerMethod) {
+        return error(HttpStatus.BAD_REQUEST, "参数 " + ex.getName() + " 不合法", handlerMethod);
     }
 
     @ExceptionHandler(Exception.class)

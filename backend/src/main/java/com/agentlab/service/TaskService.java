@@ -14,9 +14,11 @@ import com.agentlab.validation.SwebenchPayloadValidator;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.SQLException;
 import java.util.UUID;
 
 /**
@@ -71,10 +73,31 @@ public class TaskService {
         entity.setPayload(request.getPayload());
         entity.setStatus(STATUS_PENDING);
 
-        taskMapper.insert(entity);
+        try {
+            taskMapper.insert(entity);
+        } catch (DataIntegrityViolationException ex) {
+            // 并发：校验配置存在后、插入前配置被删，外键拒绝插入；此时配置已不存在
+            if (isAgentConfigForeignKeyViolation(ex)) {
+                throw new NotFoundException("agent 配置不存在");
+            }
+            throw ex;
+        }
 
         // 时间戳由数据库默认值生成，回读一次才能拿到真实值
         return AdminTaskView.from(taskMapper.selectById(entity.getTaskId()));
+    }
+
+    /**
+     * 识别「引用的配置被并发删除」导致的插入失败：MySQL 外键错误码 1452，
+     * 约束名与 V2 迁移里的 {@code fk_task_agent_config} 对应。
+     */
+    private static boolean isAgentConfigForeignKeyViolation(DataIntegrityViolationException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        if (!(cause instanceof SQLException sqlException) || sqlException.getErrorCode() != 1452) {
+            return false;
+        }
+        String message = sqlException.getMessage();
+        return message != null && message.contains("fk_task_agent_config");
     }
 
     /**
