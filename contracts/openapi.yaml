@@ -84,6 +84,8 @@ paths:
         在任务执行期间周期性续租，只续租、不携带进度。
 
         worker 默认每 10s 调用一次；租约到期后调用将返回 410。心跳失败**不应中断**正在执行的任务，worker 只需停止续租并记录。
+
+        每次成功续租把租约到期时刻重置为「此刻 + 租约时长」，续租次数与总时长都不设上限。判定顺序为「过期优先于归属」：状态不是 `claimed`（已 `expired` / `succeeded` / `failed`）的任务、以及仍 `claimed` 但租约已到期的任务，无论谁调用都返回 410；只有仍是 `claimed`、未过期、`worker_id` 不一致才返回 409。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -103,12 +105,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HeartbeatResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/TaskNotFound'
         '409':
           $ref: '#/components/responses/TaskNotOwned'
         '410':
           $ref: '#/components/responses/LeaseLost'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/tasks/{task_id}/complete:
     post:
@@ -288,7 +294,7 @@ components:
             detail: "agent 配置不存在"
 
     ServiceUnavailable:
-      description: 平台暂不可用；worker 应按退避策略重试本轮 claim
+      description: 平台暂不可用；worker 应按退避策略重试本轮请求（claim 或 heartbeat）
       content:
         application/json:
           schema:

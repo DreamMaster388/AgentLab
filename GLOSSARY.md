@@ -108,7 +108,7 @@ worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求�
 
 租约到期的任务由 `claimed` 翻成终态 `expired`，写这条状态转换的路径有两条，同时生效：心跳路径上的被动判定（见「心跳」），以及每进程一个的补充扫描器——周期硬编码 5 秒，每次执行一条条件 UPDATE（`status = 'claimed' AND lease_expires_at <= NOW(3)`），天然多实例安全，不加分布式锁。两条路径写的是同一个状态，谁先到都等价。
 
-`expired` 的行**保留** `worker_id` / `claimed_at` / `lease_expires_at` 三列作为归属痕迹（数据库 CHECK 按此放宽：`expired` 允许三列非空，`pending` 仍要求三列全空，`claimed` 仍要求三列非空）。不写「已过期但仍保留 `claimed` 状态」的行：过期是可被数据库观察到的状态，不是读者脑子里的判断。
+`expired` 的行**保留** `worker_id` / `claimed_at` / `lease_expires_at` 三列作为归属痕迹（数据库 CHECK 按此放宽：`claimed` 与 `expired` 要求三列非空，其余状态要求三列全空）。不写「已过期但仍保留 `claimed` 状态」的行：过期是可被数据库观察到的状态，不是读者脑子里的判断。
 
 避免使用：超时回收、失效清理、租约释放。
 

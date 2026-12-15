@@ -42,6 +42,11 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.CONFLICT, ex.getMessage(), handlerMethod);
     }
 
+    @ExceptionHandler(LeaseLostException.class)
+    public ResponseEntity<Object> handleLeaseLost(LeaseLostException ex, HandlerMethod handlerMethod) {
+        return error(HttpStatus.GONE, ex.getMessage(), handlerMethod);
+    }
+
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Object> handleBadRequest(BadRequestException ex, HandlerMethod handlerMethod) {
         return error(HttpStatus.BAD_REQUEST, ex.getMessage(), handlerMethod);
