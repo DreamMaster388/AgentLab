@@ -97,8 +97,9 @@ SQL
 | --- | --- | --- |
 | V1 | `V1__create_agent_config.sql` | `agent_config` 表：UUID 主键、名称/描述、JSON 配置列、两个时间戳 |
 | V2 | `V2__create_task.sql` | `task` 表：UUID 主键、配置外键（`ON DELETE RESTRICT`）、`executor`、JSON `payload`、`status`、两个时间戳；队列索引 `(status, executor, created_at)`、列表索引 `created_at`、状态与执行器各一条 CHECK |
+| V3 | `V3__add_task_claim_columns.sql` | `task` 加领取归属三列 `worker_id` / `claimed_at` / `lease_expires_at`（均可空），并加 CHECK 保证已领的行三列非空、其余状态三列皆空；租约时长本身不落库 |
 
-`task` 表刻意不含 `worker_id` / `lease_seconds` / 结果字段：这些属于 claim/complete 轮，届时另加迁移。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+`task` 表含领取归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段：租约时长可由 `lease_expires_at - claimed_at` 推出，结果属于 complete 轮。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
 
 手动建库（仅当不想用自动建库时）：
 
@@ -132,7 +133,11 @@ backend/src/test/java/com/agentlab
 ├── WorkerAgentConfigViewIntegrationTest.java
 ├── TaskSchemaIntegrationTest.java            # task 表结构、外键、索引、CHECK
 ├── TaskCreateIntegrationTest.java            # 任务创建、载荷严格校验、配置不存在
-└── TaskListAndDetailIntegrationTest.java     # 任务列表分页与详情
+├── TaskListAndDetailIntegrationTest.java     # 任务列表分页与详情
+├── TaskClaimSchemaIntegrationTest.java       # 领取归属三列与 CHECK 约束
+├── TaskClaimIntegrationTest.java             # 领取命中 / 204 / 400 / 租约落库
+├── TaskClaimLongPollingIntegrationTest.java  # 长轮询挂起、命中与超时
+└── TaskClaimConcurrencyIntegrationTest.java  # 并发领取不重复分配
 ```
 
 ```bash
@@ -197,7 +202,12 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
+
+领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，五个键：`task_id`、`agent_config_id`、`executor`、`payload`、`lease_seconds`。
+
+并发领取用 `FOR UPDATE SKIP LOCKED` 跳过被别的事务锁住的行，因此同一条任务最多被分配一次；队列顺序按 `(created_at, task_id)` 全局 FIFO。租约默认 60 秒，可用 `agentlab.claim.lease-seconds` 调整，`claimed_at` 与 `lease_expires_at` 由数据库时钟计算，`lease_seconds` 本身不落库。
 
 探针：
 
@@ -227,7 +237,7 @@ curl http://127.0.0.1:8080/actuator/health
 - **依赖缓存**：`actions/setup-java` 的 `cache: maven` 缓存 `~/.m2`，`cache-dependency-path` 指向 `backend/pom.xml`。
 - **不重复构建镜像**：镜像构建与冒烟合并到 `compose-smoke`，用一次 `docker compose build` 同时验证 Dockerfile 可构建性与编排正确性。
 - **镜像卫生检查**：断言运行用户为 `app`（非 root）、`/app/app.jar` 存在。
-- **冒烟断言**：不只比 HTTP 200，还走完一条真实链路（新建配置 → 列表可见 → 新建任务 → 任务列表可见（且不含 `payload`）→ 任务详情可取 → worker 视图可取 → 删除被引用配置得 409 且文案含数量 → 另建无引用配置并删除成功 → 再取 404），能发现「服务起来了但表没迁移」这类问题。
+- **冒烟断言**：不只比 HTTP 200，还走完一条真实链路（新建配置 → 列表可见 → 新建任务 → 任务列表可见（且不含 `payload`）→ 任务详情可取 → 领取得到信封且状态变 `claimed` → 再领得 204 → 非法能力声明得 400 → worker 视图可取 → 删除被引用配置得 409 且文案含数量 → 另建无引用配置并删除成功 → 再取 404），能发现「服务起来了但表没迁移」这类问题。
 - **失败留痕**：测试报告与 jar 作为 artifact 上传（保留 7 天）；冒烟失败时自动 dump `docker compose logs`。
 - **并发控制**：`concurrency` + `cancel-in-progress`，同一分支新提交会取消旧流水线。
 - **最小权限**：`permissions: contents: read`。

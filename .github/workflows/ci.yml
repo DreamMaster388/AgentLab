@@ -173,6 +173,42 @@ jobs:
           echo
           grep -q '"astropy__astropy-12907"' /tmp/task-detail.json
 
+          echo '--- POST /api/tasks/claim (worker 领取，返回信封裸对象) ---'
+          curl -fsS -X POST "$base/api/tasks/claim" \
+            -H 'Content-Type: application/json' \
+            -d '{"worker_id":"smoke-worker","executors":["swebench_generate"],"wait_seconds":0}' \
+            | tee /tmp/claim.json
+          echo
+          grep -q "\"task_id\":\"$task_id\"" /tmp/claim.json
+          grep -q '"lease_seconds":60' /tmp/claim.json
+          grep -q '"astropy__astropy-12907"' /tmp/claim.json
+          if grep -q '"code"' /tmp/claim.json; then
+            echo "claim 响应不应包管理端包装体" >&2
+            exit 1
+          fi
+
+          echo '--- GET /api/admin/tasks/{task_id} (领取后不再是 pending) ---'
+          curl -fsS "$base/api/admin/tasks/$task_id" | tee /tmp/task-after-claim.json
+          echo
+          grep -q '"status":"claimed"' /tmp/task-after-claim.json
+
+          echo '--- 再领一次应为 204 ---'
+          status="$(curl -s -o /tmp/claim-again.json -w '%{http_code}' \
+            -X POST "$base/api/tasks/claim" \
+            -H 'Content-Type: application/json' \
+            -d '{"worker_id":"smoke-worker","executors":["swebench_generate"],"wait_seconds":0}')"
+          echo "status: $status"
+          test "$status" = "204"
+
+          echo '--- 非法能力声明应为 400 裸错误体 ---'
+          status="$(curl -s -o /tmp/claim-bad.json -w '%{http_code}' \
+            -X POST "$base/api/tasks/claim" \
+            -H 'Content-Type: application/json' \
+            -d '{"worker_id":"smoke-worker","executors":[],"wait_seconds":0}')"
+          echo "status: $status"
+          test "$status" = "400"
+          grep -q '"detail"' /tmp/claim-bad.json
+
           echo '--- GET /api/agent-configs/{id} (worker 视图) ---'
           curl -fsS "$base/api/agent-configs/$id" | tee /tmp/worker.json
           echo

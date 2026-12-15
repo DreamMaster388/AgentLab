@@ -47,6 +47,15 @@ public class GlobalExceptionHandler {
         return error(HttpStatus.BAD_REQUEST, ex.getMessage(), handlerMethod);
     }
 
+    /**
+     * 下游暂时不可用：worker 应按退避重试，不能当成致命错误退出。
+     */
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<Object> handleServiceUnavailable(ServiceUnavailableException ex,
+                                                            HandlerMethod handlerMethod) {
+        return error(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), handlerMethod);
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Object> handleInvalidBody(MethodArgumentNotValidException ex, HandlerMethod handlerMethod) {
         String message = ex.getBindingResult().getFieldErrors().stream()
