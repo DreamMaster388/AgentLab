@@ -124,13 +124,14 @@ paths:
       operationId: completeTask
       summary: 回传结果
       description: |
-        任务执行结束后回传结果。执行失败同样走本端点（`status: "error"` + 非空 `error`），以便平台留痕而不是依赖泄漏的租约。
+        任务执行结束后回传结果。执行失败同样走本端点（`status: "error"`），以便平台留痕而不是依赖泄漏的租约。
 
-        请求体即结果本身（单层结构），`status` 只有这一处来源。
+        请求体顶层只有 `worker_id`、`status`、`result` 三个协议键，执行器产出的全部字段收在 `result` 子对象里；平台不列举、不校验、不裁剪 `result` 中的键，落库与回显都是原文。`status` 只有这一处来源：`ok` 落 `succeeded`、`error` 落 `failed`。
 
-        - 重复提交已完成的任务返回 200（幂等），但不覆盖已记录的结果。
-        - 请求体中的 `worker_id` 必须与领取任务时一致；`instance_id` 必须与任务载荷中的一致。
-        - 判定顺序：请求体校验 → 任务不存在 404 → 不是 `claimed`（含 `pending`）410 → 仍 `claimed` 但租约已到期 410（并惰性标成 `expired`）→ 归属不符 409 → `instance_id` 不符 409 → 已完成且同 worker 200（不修改库）→ 首次提交落库。
+        - 重复提交已完成的任务返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
+        - 请求体中的 `worker_id` 必须与领取任务时一致。
+        - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器，本轮只有 `swebench_generate`，它只要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个。
+        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（含 `pending`）410 → 仍 `claimed` 但租约已到期 410（并惰性标成 `expired`）→ 归属不符 409 → 已完成且同 worker 200（不修改库）→ 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态并插入结果行。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -156,9 +157,7 @@ paths:
         '404':
           $ref: '#/components/responses/TaskNotFound'
         '409':
-          description: |
-            任务仍是 `claimed` 且未过期，但 `worker_id` 与领取者不一致；
-            或 `instance_id` 与任务载荷中的不一致（归属校验在前）。
+          description: 任务仍是 `claimed` 且未过期，但 `worker_id` 与领取者不一致。
           content:
             application/json:
               schema:
@@ -167,6 +166,14 @@ paths:
                 detail: "任务不属于该 worker"
         '410':
           $ref: '#/components/responses/LeaseLost'
+        '500':
+          description: 平台缺陷：该任务的执行器没有对应的结果校验器；任务状态不变，worker 重试无用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                detail: "服务器内部错误"
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -208,6 +215,7 @@ paths:
       summary: 查询任务结果
       description: |
         管理端结果查询：响应包管理端统一包装体 `{code, message, data}`，与 worker 端点的裸对象区分。
+        数据恰好三个字段：`task_id`、`result`、`completed_at`，`result` 原样回显，不按执行器分强类型视图。
         只有 `succeeded` / `failed` 的任务才有结果；任务不存在或尚未完成（`pending` / `claimed` / `expired`）
         一律返回 404「任务结果不存在」，错误体同样是管理端包装体。
       parameters:
@@ -294,34 +302,16 @@ components:
       additionalProperties: false
       required:
         - task_id
-        - instance_id
-        - model_patch
-        - error
-        - steps
-        - tokens
-        - total_cost
-        - duration_seconds
+        - result
         - completed_at
       properties:
         task_id:
           type: string
           format: uuid
-        instance_id:
-          type: string
-        model_patch:
-          type: string
-        error:
-          type: string
-          nullable: true
-        steps:
-          type: integer
-        tokens:
-          type: integer
-          format: int64
-        total_cost:
-          type: number
-        duration_seconds:
-          type: number
+        result:
+          type: object
+          additionalProperties: true
+          description: 结果体，与提交时的 `result` 等价地原样回显；其中的键由执行器决定，不在本契约约束范围。
         completed_at:
           type: string
           format: date-time
@@ -364,7 +354,7 @@ components:
 
   responses:
     BadRequest:
-      description: '请求体不符合 schema，或字段间约束不成立（例如 status 为 ok 却带了非空 error）'
+      description: '请求体不符合 schema（顶层多键或缺键、result 不是 JSON 对象），或结果体被该执行器的结果校验器拒绝'
       content:
         application/json:
           schema:

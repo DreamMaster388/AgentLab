@@ -17,8 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * 01 结果表结构：{@code task_result} 的主键、外键（删除受限）、列类型与可空性；
- * 放宽后的归属约束：四个状态保留三列被放行，{@code pending} 带归属被拒。
+ * 01 结果表结构：{@code task_result} 恰好三列（{@code task_id} / {@code result} /
+ * {@code completed_at}）、主键、外键（删除受限）、{@code result} 是能存任意 JSON 对象的 JSON 列；
+ * 归属约束：四个状态保留三列被放行，{@code pending} 带归属被拒。
  *
  * <p>断言来自规格：直接 SQL 撞约束，看库放不放行，不看被测代码。
  */
@@ -30,42 +31,24 @@ class TaskResultSchemaIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("task_result 的列与类型：model_patch 为 MEDIUMTEXT、total_cost 为 DECIMAL(12,4)、error 可空")
+    @DisplayName("task_result 的列与类型：恰好三列，result 为 JSON 非空，completed_at 为 datetime(3)")
     void resultTableHasExpectedColumns() {
         List<Map<String, Object>> columns = jdbcTemplate.queryForList(
-                "select column_name, data_type, column_type, is_nullable, numeric_precision, numeric_scale, "
-                        + "character_maximum_length "
+                "select column_name, data_type, column_type, is_nullable, datetime_precision "
                         + "from information_schema.columns "
                         + "where table_schema = database() and table_name = 'task_result' "
                         + "order by ordinal_position");
 
-        assertThat(columns).extracting(column -> column.get("COLUMN_NAME")).containsExactly(
-                "task_id", "instance_id", "model_patch", "error",
-                "steps", "tokens", "total_cost", "duration_seconds", "completed_at");
+        assertThat(columns).extracting(column -> column.get("COLUMN_NAME"))
+                .containsExactly("task_id", "result", "completed_at");
 
-        Map<String, Object> patch = columnOf(columns, "model_patch");
-        assertThat(patch.get("COLUMN_TYPE").toString()).startsWith("mediumtext");
+        Map<String, Object> result = columnOf(columns, "result");
+        assertThat(result.get("DATA_TYPE")).isEqualTo("json");
+        assertThat(result.get("IS_NULLABLE")).isEqualTo("NO");
 
-        Map<String, Object> cost = columnOf(columns, "total_cost");
-        assertThat(cost.get("DATA_TYPE")).isEqualTo("decimal");
-        assertThat(((Number) cost.get("NUMERIC_PRECISION")).intValue()).isEqualTo(12);
-        assertThat(((Number) cost.get("NUMERIC_SCALE")).intValue()).isEqualTo(4);
-
-        Map<String, Object> tokens = columnOf(columns, "tokens");
-        assertThat(tokens.get("DATA_TYPE")).isEqualTo("bigint");
-
-        Map<String, Object> steps = columnOf(columns, "steps");
-        assertThat(steps.get("DATA_TYPE")).isEqualTo("int");
-
-        Map<String, Object> duration = columnOf(columns, "duration_seconds");
-        assertThat(duration.get("DATA_TYPE")).isEqualTo("double");
-
-        Map<String, Object> instanceId = columnOf(columns, "instance_id");
-        assertThat(instanceId.get("COLUMN_TYPE").toString()).startsWith("mediumtext");
-
-        Map<String, Object> error = columnOf(columns, "error");
-        assertThat(error.get("COLUMN_TYPE").toString()).startsWith("mediumtext");
-        assertThat(error.get("IS_NULLABLE")).isEqualTo("YES");
+        Map<String, Object> completedAt = columnOf(columns, "completed_at");
+        assertThat(completedAt.get("DATA_TYPE")).isEqualTo("datetime");
+        assertThat(((Number) completedAt.get("DATETIME_PRECISION")).intValue()).isEqualTo(3);
 
         assertThat(jdbcTemplate.queryForObject(
                 "select count(*) from information_schema.key_column_usage "
@@ -89,14 +72,17 @@ class TaskResultSchemaIntegrationTest {
     }
 
     @Test
-    @DisplayName("结果表不存 status 与 worker_id 列")
-    void resultTableHasNoStatusOrWorkerColumns() {
-        List<String> names = jdbcTemplate.queryForList(
-                "select column_name from information_schema.columns "
-                        + "where table_schema = database() and table_name = 'task_result'",
-                String.class);
+    @DisplayName("result 列能存任意 JSON 对象：嵌套数组与未知键都放行")
+    void resultColumnAcceptsArbitraryJsonObject() {
+        String taskId = finishedTask();
 
-        assertThat(names).doesNotContain("status", "worker_id");
+        jdbcTemplate.update(
+                "insert into task_result (task_id, result, completed_at) values (?, cast(? as json), now(3))",
+                taskId, "{\"nested\":{\"k\":[1,2,3]},\"unknown_metric\":12.5}");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "select json_extract(result, '$.unknown_metric') from task_result where task_id = ?",
+                String.class, taskId)).isEqualTo("12.5");
     }
 
     @Test
@@ -141,9 +127,8 @@ class TaskResultSchemaIntegrationTest {
     @DisplayName("结果行引用不存在的任务被外键拒绝")
     void resultRowForMissingTaskIsRejected() {
         Throwable thrown = catchThrowable(() -> jdbcTemplate.update(
-                "insert into task_result (task_id, instance_id, model_patch, error, steps, tokens, "
-                        + "total_cost, duration_seconds, completed_at) "
-                        + "values (?, 'a__b-1', '', null, 0, 0, 0, 0, now(3))",
+                "insert into task_result (task_id, result, completed_at) "
+                        + "values (?, cast('{}' as json), now(3))",
                 UUID.randomUUID().toString()));
 
         assertThat(thrown).isInstanceOf(DataAccessException.class);
@@ -166,6 +151,17 @@ class TaskResultSchemaIntegrationTest {
         SQLException sqlException = (SQLException) ((DataAccessException) thrown).getMostSpecificCause();
         assertThat(sqlException.getErrorCode()).isEqualTo(3819);
         assertThat(sqlException.getMessage()).contains("chk_task_claim_ownership");
+    }
+
+    /** 造一条已 succeeded 的任务，用来挂结果行（pending 行不允许有结果，会挡住别的测试清理）。 */
+    private String finishedTask() {
+        String taskId = pendingTask();
+        jdbcTemplate.update(
+                "update task set status = 'claimed', worker_id = 'w-res', claimed_at = now(3), "
+                        + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
+                taskId);
+        jdbcTemplate.update("update task set status = 'succeeded' where task_id = ?", taskId);
+        return taskId;
     }
 
     private String pendingTask() {

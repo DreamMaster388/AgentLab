@@ -1,7 +1,7 @@
 package com.agentlab.controller.worker;
 
-import com.agentlab.service.CompleteResultValidator;
 import com.agentlab.service.TaskCompleteService;
+import com.agentlab.validation.CompleteRequestValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,15 +24,15 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class WorkerTaskCompleteController {
 
-    private final CompleteResultValidator completeResultValidator;
+    private final CompleteRequestValidator completeRequestValidator;
 
     private final TaskCompleteService taskCompleteService;
 
     @PostMapping("/{taskId}/complete")
     public Map<String, Object> complete(@PathVariable String taskId,
                                         @RequestBody(required = false) JsonNode body) {
-        CompleteResultValidator.CompleteResult result = completeResultValidator.validate(body);
-        taskCompleteService.complete(taskId, result);
+        CompleteRequestValidator.CompleteRequest request = completeRequestValidator.validate(body);
+        taskCompleteService.complete(taskId, request);
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("accepted", true);

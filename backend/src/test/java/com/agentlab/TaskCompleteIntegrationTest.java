@@ -1,5 +1,7 @@
 package com.agentlab;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,8 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.math.BigDecimal;
-import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,16 +25,18 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 01 首次提交结果：正常成功 / 正常失败各自落成 {@code succeeded} / {@code failed} 并把
- * 补丁与指标写进独立结果表；{@code ok} 的空串 {@code error} 在库里是 {@code NULL}；
- * 请求体不合规 400；任务不存在 404。
+ * 01 首次提交结果：请求体顶层只有 {@code worker_id} / {@code status} / {@code result}；
+ * 结果体原样落进结果表、平台不解释也不裁剪其中的键；{@code ok} 落 {@code succeeded}、
+ * {@code error} 落 {@code failed}；协议层不合规 400；任务不存在 404。
  *
- * <p>期望值来自契约与规格字面量：响应只有 {@code accepted: true}、状态取值、
- * 落库字段与请求逐字段对应，不由被测代码推导。
+ * <p>期望值来自规格字面量：响应只有 {@code accepted: true}、状态取值、结果体读回与提交逐字段
+ * 相等（含空串 {@code error} 不被改写成 null），不由被测代码推导。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
 class TaskCompleteIntegrationTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     @Autowired
     private TestRestTemplate restTemplate;
@@ -42,12 +45,12 @@ class TaskCompleteIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("正常成功提交：200 且响应只有 accepted，任务变 succeeded，结果行字段与请求一致")
-    void okSubmissionStoresResult() {
+    @DisplayName("正常成功提交：200 且响应只有 accepted，任务变 succeeded，结果体原样落库")
+    void okSubmissionStoresResultVerbatim() {
         String taskId = claimedTask("worker-own", "ok__case-1");
+        Map<String, Object> result = swebenchResult("ok__case-1", "diff --git a/x b/x\n+fix\n", "");
 
-        Map<String, Object> body = okBody("worker-own", "ok__case-1", "diff --git a/x b/x\n+fix\n");
-        ResponseEntity<Map> response = complete(taskId, body);
+        ResponseEntity<Map> response = complete(taskId, okBody("worker-own", "ok", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsOnlyKeys("accepted");
@@ -55,15 +58,28 @@ class TaskCompleteIntegrationTest {
 
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
 
-        Map<String, Object> result = resultOf(taskId);
-        assertThat(result.get("instance_id")).isEqualTo("ok__case-1");
-        assertThat(result.get("model_patch")).isEqualTo("diff --git a/x b/x\n+fix\n");
-        assertThat(result.get("error")).as("ok 提交的 error 落成 NULL").isNull();
-        assertThat(((Number) result.get("steps")).intValue()).isEqualTo(30);
-        assertThat(((Number) result.get("tokens")).longValue()).isEqualTo(260981L);
-        assertThat((BigDecimal) result.get("total_cost")).isEqualByComparingTo("0.0759");
-        assertThat(((Number) result.get("duration_seconds")).doubleValue()).isEqualTo(92.305);
-        assertThat(result.get("completed_at")).isNotNull();
+        Map<String, Object> row = resultRowOf(taskId);
+        assertThat(row.keySet()).containsOnly("task_id", "result", "completed_at");
+        assertThat(row.get("completed_at")).isNotNull();
+        assertThat(jsonOf(row)).as("结果体原样落库，空串 error 不被改写成 null")
+                .isEqualTo(JSON.valueToTree(result));
+    }
+
+    @Test
+    @DisplayName("结果体里的任意键都被原样保留：平台不裁剪、不校验未知字段")
+    void arbitraryResultKeysArePreserved() {
+        String taskId = claimedTask("worker-extra", "extra__case-1");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", "extra__case-1");
+        result.put("model_patch", "patch");
+        result.put("nested", Map.of("k", List.of(1, 2, 3), "flag", true));
+        result.put("unknown_metric", 12.5);
+        result.put("empty_list", List.of());
+
+        ResponseEntity<Map> response = complete(taskId, okBody("worker-extra", "ok", result));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(jsonOf(resultRowOf(taskId))).isEqualTo(JSON.valueToTree(result));
     }
 
     @Test
@@ -71,7 +87,7 @@ class TaskCompleteIntegrationTest {
     void completedAtUsesDatabaseClock() {
         String taskId = claimedTask("worker-clock", "clock__case-1");
 
-        complete(taskId, okBody("worker-clock", "clock__case-1", ""));
+        complete(taskId, okBody("worker-clock", "ok", swebenchResult("clock__case-1", "", "")));
 
         Double driftSeconds = jdbcTemplate.queryForObject(
                 "select abs(timestampdiff(microsecond, completed_at, now(3))) / 1000000 "
@@ -81,22 +97,24 @@ class TaskCompleteIntegrationTest {
     }
 
     @Test
-    @DisplayName("正常失败提交：200，任务变 failed，错误信息与补丁（可为空串）可查")
+    @DisplayName("正常失败提交：200，任务变 failed，结果体里的错误文本与空补丁可查")
     void errorSubmissionStoresFailure() {
         String taskId = claimedTask("worker-fail", "fail__case-1");
-        Map<String, Object> body = errorBody("worker-fail", "fail__case-1", "RuntimeError: image unavailable");
+        Map<String, Object> result = swebenchResult("fail__case-1", "", "RuntimeError: image unavailable");
+        result.put("steps", 0);
+        result.put("tokens", 0);
 
-        ResponseEntity<Map> response = complete(taskId, body);
+        ResponseEntity<Map> response = complete(taskId, okBody("worker-fail", "error", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsOnlyKeys("accepted");
 
         assertThat(statusOf(taskId)).isEqualTo("failed");
-        Map<String, Object> result = resultOf(taskId);
-        assertThat(result.get("error")).isEqualTo("RuntimeError: image unavailable");
-        assertThat(result.get("model_patch")).isEqualTo("");
-        assertThat(((Number) result.get("steps")).intValue()).isZero();
-        assertThat(((Number) result.get("tokens")).longValue()).isZero();
+        JsonNode stored = jsonOf(resultRowOf(taskId));
+        assertThat(stored.get("error").textValue()).isEqualTo("RuntimeError: image unavailable");
+        assertThat(stored.get("model_patch").textValue()).isEqualTo("");
+        assertThat(stored.get("steps").intValue()).isZero();
+        assertThat(stored.get("tokens").longValue()).isZero();
     }
 
     @Test
@@ -105,7 +123,7 @@ class TaskCompleteIntegrationTest {
         String taskId = claimedTask("worker-keep", "keep__case-1");
         Map<String, Object> before = taskRowOf(taskId);
 
-        complete(taskId, okBody("worker-keep", "keep__case-1", "patch"));
+        complete(taskId, okBody("worker-keep", "ok", swebenchResult("keep__case-1", "patch", "")));
 
         Map<String, Object> after = taskRowOf(taskId);
         assertThat(after.get("status")).isEqualTo("succeeded");
@@ -119,7 +137,7 @@ class TaskCompleteIntegrationTest {
     @DisplayName("管理端任务管理视图字段集不变：不含任何结果内容")
     void adminTaskViewHasNoResultFields() {
         String taskId = claimedTask("worker-view", "view__case-1");
-        complete(taskId, okBody("worker-view", "view__case-1", "patch"));
+        complete(taskId, okBody("worker-view", "ok", swebenchResult("view__case-1", "patch", "")));
 
         ResponseEntity<Map> detail = restTemplate.getForEntity("/api/admin/tasks/" + taskId, Map.class);
         Map<String, Object> data = (Map<String, Object>) detail.getBody().get("data");
@@ -130,45 +148,67 @@ class TaskCompleteIntegrationTest {
     }
 
     @Test
-    @DisplayName("请求体不合规返回 400 裸错误体，且不产生任何状态或结果写入")
-    void invalidBodiesReturn400() {
+    @DisplayName("协议层不合规返回 400 裸错误体，且不产生任何状态或结果写入")
+    void invalidProtocolBodiesReturn400() {
         String taskId = claimedTask("worker-bad", "bad__case-1");
         Map<String, Object> before = taskRowOf(taskId);
 
-        Map<String, Object> missingField = okBody("worker-bad", "bad__case-1", "p");
-        missingField.remove("steps");
-        Map<String, Object> unknownField = okBody("worker-bad", "bad__case-1", "p");
-        unknownField.put("unknown_field", 1);
-        Map<String, Object> wrongType = okBody("worker-bad", "bad__case-1", "p");
-        wrongType.put("steps", "30");
-        Map<String, Object> negativeSteps = okBody("worker-bad", "bad__case-1", "p");
-        negativeSteps.put("steps", -1);
-        Map<String, Object> badStatus = okBody("worker-bad", "bad__case-1", "p");
-        badStatus.put("status", "done");
-        Map<String, Object> okWithError = okBody("worker-bad", "bad__case-1", "p");
-        okWithError.put("error", "boom");
-        Map<String, Object> errorWithoutError = errorBody("worker-bad", "bad__case-1", "");
-        Map<String, Object> badInstanceId = okBody("worker-bad", "no-double-underscore", "p");
-        Map<String, Object> emptyWorker = okBody("", "bad__case-1", "p");
-        Map<String, Object> tooLongWorker = okBody("x".repeat(129), "bad__case-1", "p");
-        Map<String, Object> stepsOverflow = okBody("worker-bad", "bad__case-1", "p");
-        stepsOverflow.put("steps", 2147483648L);
-        Map<String, Object> tokensOverflow = okBody("worker-bad", "bad__case-1", "p");
-        tokensOverflow.put("tokens", new BigInteger("9223372036854775808"));
-        Map<String, Object> negativeCost = okBody("worker-bad", "bad__case-1", "p");
-        negativeCost.put("total_cost", -0.01);
-        Map<String, Object> costOverflow = okBody("worker-bad", "bad__case-1", "p");
-        costOverflow.put("total_cost", new BigDecimal("100000000"));
-        Map<String, Object> negativeDuration = okBody("worker-bad", "bad__case-1", "p");
-        negativeDuration.put("duration_seconds", -1);
-        Map<String, Object> durationOverflow = okBody("worker-bad", "bad__case-1", "p");
-        durationOverflow.put("duration_seconds", new BigDecimal("1e400"));
+        List<Map<String, Object>> invalidBodies = new ArrayList<>();
 
-        for (Map<String, Object> body : List.of(
-                missingField, unknownField, wrongType, negativeSteps, badStatus,
-                okWithError, errorWithoutError, badInstanceId, emptyWorker,
-                tooLongWorker, stepsOverflow, tokensOverflow, negativeCost, costOverflow,
-                negativeDuration, durationOverflow)) {
+        Map<String, Object> missingResult = leafBody("worker-bad", "ok");
+        missingResult.remove("result");
+        invalidBodies.add(missingResult);
+
+        Map<String, Object> missingStatus = leafBody("worker-bad", "ok");
+        missingStatus.remove("status");
+        invalidBodies.add(missingStatus);
+
+        Map<String, Object> missingWorker = leafBody("worker-bad", "ok");
+        missingWorker.remove("worker_id");
+        invalidBodies.add(missingWorker);
+
+        Map<String, Object> oldFlatBody = swebenchResult("bad__case-1", "patch", "");
+        oldFlatBody.put("worker_id", "worker-bad");
+        oldFlatBody.put("status", "ok");
+        invalidBodies.add(oldFlatBody);
+
+        Map<String, Object> extraTopKey = leafBody("worker-bad", "ok");
+        extraTopKey.put("instance_id", "bad__case-1");
+        invalidBodies.add(extraTopKey);
+
+        Map<String, Object> badStatus = leafBody("worker-bad", "done");
+        invalidBodies.add(badStatus);
+
+        Map<String, Object> statusNotString = leafBody("worker-bad", "ok");
+        statusNotString.put("status", 1);
+        invalidBodies.add(statusNotString);
+
+        Map<String, Object> emptyWorker = leafBody("", "ok");
+        invalidBodies.add(emptyWorker);
+
+        Map<String, Object> blankWorker = leafBody("   ", "ok");
+        invalidBodies.add(blankWorker);
+
+        Map<String, Object> tooLongWorker = leafBody("x".repeat(129), "ok");
+        invalidBodies.add(tooLongWorker);
+
+        Map<String, Object> numericWorker = leafBody("worker-bad", "ok");
+        numericWorker.put("worker_id", 4242);
+        invalidBodies.add(numericWorker);
+
+        Map<String, Object> resultIsString = leafBody("worker-bad", "ok");
+        resultIsString.put("result", "text");
+        invalidBodies.add(resultIsString);
+
+        Map<String, Object> resultIsArray = leafBody("worker-bad", "ok");
+        resultIsArray.put("result", List.of(1, 2));
+        invalidBodies.add(resultIsArray);
+
+        Map<String, Object> resultIsNull = leafBody("worker-bad", "ok");
+        resultIsNull.put("result", null);
+        invalidBodies.add(resultIsNull);
+
+        for (Map<String, Object> body : invalidBodies) {
             ResponseEntity<Map> response = complete(taskId, body);
             assertThat(response.getStatusCode()).as("请求体 %s", body).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(response.getBody()).as("错误体只含 detail").containsOnlyKeys("detail");
@@ -200,14 +240,16 @@ class TaskCompleteIntegrationTest {
     void unknownTaskReturns404() {
         String missingId = UUID.randomUUID().toString();
 
-        ResponseEntity<Map> response = complete(missingId, okBody("worker-any", "any__case-1", "p"));
+        ResponseEntity<Map> response = complete(missingId,
+                okBody("worker-any", "ok", swebenchResult("any__case-1", "p", "")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getBody()).containsOnlyKeys("detail");
         assertThat(response.getBody().get("detail")).isEqualTo("任务不存在");
         assertThat(countResults(missingId)).isZero();
 
-        ResponseEntity<Map> malformed = complete("not-a-uuid", okBody("worker-any", "any__case-1", "p"));
+        ResponseEntity<Map> malformed = complete("not-a-uuid",
+                okBody("worker-any", "ok", swebenchResult("any__case-1", "p", "")));
         assertThat(malformed.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(malformed.getBody()).containsOnlyKeys("detail");
     }
@@ -218,32 +260,33 @@ class TaskCompleteIntegrationTest {
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete", body, Map.class);
     }
 
-    private static Map<String, Object> okBody(String workerId, String instanceId, String modelPatch) {
+    /** 只有顶层三键的协议请求体。 */
+    private static Map<String, Object> leafBody(String workerId, String status) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
-        body.put("status", "ok");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", modelPatch);
-        body.put("error", "");
-        body.put("steps", 30);
-        body.put("tokens", 260981);
-        body.put("total_cost", 0.0759);
-        body.put("duration_seconds", 92.305);
+        body.put("status", status);
+        body.put("result", swebenchResult("bad__case-1", "patch", ""));
         return body;
     }
 
-    private static Map<String, Object> errorBody(String workerId, String instanceId, String error) {
+    private static Map<String, Object> okBody(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
-        body.put("status", "error");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", "");
-        body.put("error", error);
-        body.put("steps", 0);
-        body.put("tokens", 0);
-        body.put("total_cost", 0);
-        body.put("duration_seconds", 0);
+        body.put("status", status);
+        body.put("result", result);
         return body;
+    }
+
+    private static Map<String, Object> swebenchResult(String instanceId, String modelPatch, String error) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", instanceId);
+        result.put("model_patch", modelPatch);
+        result.put("error", error);
+        result.put("steps", 30);
+        result.put("tokens", 260981);
+        result.put("total_cost", 0.0759);
+        result.put("duration_seconds", 92.305);
+        return result;
     }
 
     private String statusOf(String taskId) {
@@ -256,8 +299,16 @@ class TaskCompleteIntegrationTest {
                 taskId);
     }
 
-    private Map<String, Object> resultOf(String taskId) {
+    private Map<String, Object> resultRowOf(String taskId) {
         return jdbcTemplate.queryForMap("select * from task_result where task_id = ?", taskId);
+    }
+
+    private static JsonNode jsonOf(Map<String, Object> resultRow) {
+        try {
+            return JSON.readTree(String.valueOf(resultRow.get("result")));
+        } catch (Exception ex) {
+            throw new AssertionError("结果列不是合法 JSON", ex);
+        }
     }
 
     private int countResults(String taskId) {

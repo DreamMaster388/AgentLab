@@ -51,7 +51,7 @@ class TaskCompleteIdempotencyIntegrationTest {
     @DisplayName("同 worker 重复提交相同内容：200，结果行与 task.updated_at 都不变")
     void duplicateSubmissionIsNoop() {
         String taskId = claimedTask("worker-dup", "dup__case-1", 60);
-        Map<String, Object> firstBody = okBody("worker-dup", "dup__case-1", "first patch");
+        Map<String, Object> firstBody = body("worker-dup", "ok", swebenchResult("dup__case-1", "first patch"));
         assertThat(complete(taskId, firstBody).getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> resultBefore = resultOf(taskId);
         Map<String, Object> taskBefore = taskRowOf(taskId);
@@ -72,17 +72,16 @@ class TaskCompleteIdempotencyIntegrationTest {
     @DisplayName("同 worker 重复提交不同内容：200 且不覆盖第一次结果，不比对内容")
     void duplicateWithDifferentContentKeepsFirstResult() {
         String taskId = claimedTask("worker-dup2", "dup__case-2", 60);
-        complete(taskId, okBody("worker-dup2", "dup__case-2", "first patch"));
+        complete(taskId, body("worker-dup2", "ok", swebenchResult("dup__case-2", "first patch")));
         Map<String, Object> firstResult = resultOf(taskId);
 
-        Map<String, Object> secondBody = okBody("worker-dup2", "dup__case-2", "second patch");
-        secondBody.put("steps", 999);
-        secondBody.put("error", "");
-        ResponseEntity<Map> response = complete(taskId, secondBody);
+        Map<String, Object> secondResult = swebenchResult("dup__case-2", "second patch");
+        secondResult.put("steps", 999);
+        ResponseEntity<Map> response = complete(taskId, body("worker-dup2", "ok", secondResult));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
-        assertThat(resultOf(taskId).get("model_patch")).isEqualTo("first patch");
+        assertThat(String.valueOf(resultOf(taskId).get("result"))).contains("first patch");
         assertThat(countResults(taskId)).isEqualTo(1);
     }
 
@@ -90,15 +89,14 @@ class TaskCompleteIdempotencyIntegrationTest {
     @DisplayName("同 worker 对已完成任务重复提交不同的 status（error 版）仍 200 且不覆盖")
     void duplicateWithDifferentStatusKeepsFirstResult() {
         String taskId = claimedTask("worker-dup3", "dup__case-3", 60);
-        complete(taskId, okBody("worker-dup3", "dup__case-3", "first patch"));
+        complete(taskId, body("worker-dup3", "ok", swebenchResult("dup__case-3", "first patch")));
         Map<String, Object> firstResult = resultOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, errorBody("worker-dup3", "dup__case-3", "boom"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-dup3", "error", swebenchResult("dup__case-3", "")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(statusOf(taskId)).as("任务状态仍是第一次的 succeeded").isEqualTo("succeeded");
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
-        assertThat(resultOf(taskId).get("error")).isNull();
     }
 
     @Test
@@ -109,13 +107,13 @@ class TaskCompleteIdempotencyIntegrationTest {
         String taskId = claimedTask("worker-restart", "restart__case-1", 60);
         jdbcTemplate.update("update task set status = 'succeeded' where task_id = ?", taskId);
         jdbcTemplate.update(
-                "insert into task_result (task_id, instance_id, model_patch, error, steps, tokens, "
-                        + "total_cost, duration_seconds, completed_at) "
-                        + "values (?, 'restart__case-1', 'first patch', null, 30, 260981, 0.0759, 92.305, now(3))",
+                "insert into task_result (task_id, result, completed_at) "
+                        + "values (?, cast('{\"instance_id\":\"restart__case-1\",\"model_patch\":\"first patch\"}' as json), now(3))",
                 taskId);
         Map<String, Object> firstResult = resultOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-restart", "restart__case-1", "again"));
+        ResponseEntity<Map> response = complete(taskId,
+                body("worker-restart", "ok", swebenchResult("restart__case-1", "again")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsOnlyKeys("accepted");
@@ -127,10 +125,11 @@ class TaskCompleteIdempotencyIntegrationTest {
     @DisplayName("同 worker 已完成任务重复提交不同 instance_id：200 且不覆盖第一次结果")
     void duplicateWithDifferentInstanceIdIsStillIdempotent() {
         String taskId = claimedTask("worker-dup4", "dup__case-4", 60);
-        complete(taskId, okBody("worker-dup4", "dup__case-4", "first patch"));
+        complete(taskId, body("worker-dup4", "ok", swebenchResult("dup__case-4", "first patch")));
         Map<String, Object> firstResult = resultOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-dup4", "wrong__case-99", "second"));
+        ResponseEntity<Map> response = complete(taskId,
+                body("worker-dup4", "ok", swebenchResult("wrong__case-99", "second")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsOnlyKeys("accepted");
@@ -164,7 +163,7 @@ class TaskCompleteIdempotencyIntegrationTest {
         try {
             Future<ResponseEntity<Map>> completeFuture = pool.submit(() -> {
                 start.await(10, TimeUnit.SECONDS);
-                return complete(taskId, okBody("worker-sweep", "sweep__case-1", "patch"));
+                return complete(taskId, body("worker-sweep", "ok", swebenchResult("sweep__case-1", "patch")));
             });
             Future<Integer> sweepFuture = pool.submit(() -> {
                 start.await(10, TimeUnit.SECONDS);
@@ -193,18 +192,18 @@ class TaskCompleteIdempotencyIntegrationTest {
         String taskId = claimedTask("worker-rollback", "rollback__case-1", 60);
         // 预先塞一条同主键结果行，让本次插入撞主键失败；同时把任务状态仍是 claimed
         jdbcTemplate.update(
-                "insert into task_result (task_id, instance_id, model_patch, error, steps, tokens, "
-                        + "total_cost, duration_seconds, completed_at) "
-                        + "values (?, 'rollback__case-1', 'pre', null, 1, 1, 1, 1, now(3))",
+                "insert into task_result (task_id, result, completed_at) "
+                        + "values (?, cast('{\"model_patch\":\"pre\"}' as json), now(3))",
                 taskId);
         Map<String, Object> taskBefore = taskRowOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-rollback", "rollback__case-1", "new"));
+        ResponseEntity<Map> response = complete(taskId,
+                body("worker-rollback", "ok", swebenchResult("rollback__case-1", "new")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(response.getBody()).containsOnlyKeys("detail");
         assertThat(taskRowOf(taskId)).isEqualTo(taskBefore);
-        assertThat(resultOf(taskId).get("model_patch")).as("原有结果行不被改动").isEqualTo("pre");
+        assertThat(String.valueOf(resultOf(taskId).get("result"))).as("原有结果行不被改动").contains("pre");
     }
 
     // ---------- helpers ----------
@@ -220,7 +219,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     assertThat(start.await(10, TimeUnit.SECONDS)).isTrue();
-                    return complete(taskId, okBody(workerId, instanceId, "patch"));
+                    return complete(taskId, body(workerId, "ok", swebenchResult(instanceId, "patch")));
                 }));
             }
             assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
@@ -239,32 +238,24 @@ class TaskCompleteIdempotencyIntegrationTest {
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete", body, Map.class);
     }
 
-    private static Map<String, Object> okBody(String workerId, String instanceId, String modelPatch) {
+    private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
-        body.put("status", "ok");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", modelPatch);
-        body.put("error", "");
-        body.put("steps", 30);
-        body.put("tokens", 260981);
-        body.put("total_cost", 0.0759);
-        body.put("duration_seconds", 92.305);
+        body.put("status", status);
+        body.put("result", result);
         return body;
     }
 
-    private static Map<String, Object> errorBody(String workerId, String instanceId, String error) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("worker_id", workerId);
-        body.put("status", "error");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", "");
-        body.put("error", error);
-        body.put("steps", 0);
-        body.put("tokens", 0);
-        body.put("total_cost", 0);
-        body.put("duration_seconds", 0);
-        return body;
+    private static Map<String, Object> swebenchResult(String instanceId, String modelPatch) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", instanceId);
+        result.put("model_patch", modelPatch);
+        result.put("error", "");
+        result.put("steps", 30);
+        result.put("tokens", 260981);
+        result.put("total_cost", 0.0759);
+        result.put("duration_seconds", 92.305);
+        return result;
     }
 
     private String claimedTask(String workerId, String instanceId, int leaseOffsetSeconds) {

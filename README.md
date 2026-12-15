@@ -100,8 +100,9 @@ SQL
 | V3 | `V3__add_task_claim_columns.sql` | `task` 加领取归属三列 `worker_id` / `claimed_at` / `lease_expires_at`（均可空），并加 CHECK 保证已领的行三列非空、其余状态三列皆空；租约时长本身不落库 |
 | V4 | `V4__relax_task_claim_ownership_for_expired.sql` | 放宽归属 CHECK：`expired` 的行保留归属三列（`claimed` 仍要求三列全非空、其余状态仍要求三列全空） |
 | V5 | `V5__create_task_result.sql` | 新增 `task_result` 表（主键 `task_id` 兼外键 `ON DELETE RESTRICT`、`model_patch` 为 `MEDIUMTEXT`、`error` 可空）；归属 CHECK 再放宽，`succeeded` / `failed` 也保留归属三列，只剩 `pending` 要求全空 |
+| V6 | `V6__rebuild_task_result_as_json.sql` | 结果表改成三列统一形状：`task_id`（主键兼外键 `ON DELETE RESTRICT`）、`result`（JSON，结果体原文）、`completed_at`；旧的多列结构随旧形状一并丢弃 |
 
-`task` 表含领取归属四状态（`claimed` / `expired` / `succeeded` / `failed`）保留的归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+`task` 表含领取归属四状态（`claimed` / `expired` / `succeeded` / `failed`）保留的归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），全表只有三列 `task_id` / `result` / `completed_at`，所有执行器共用同一张表；不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
 
 手动建库（仅当不想用自动建库时）：
 
@@ -145,9 +146,11 @@ backend/src/test/java/com/agentlab
 ├── TaskHeartbeatConfiguredLeaseIntegrationTest.java  # 租约配置项对响应与落库同步生效
 ├── TaskHeartbeatUnavailableIntegrationTest.java      # 心跳数据库不可用 503
 ├── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约、幂等
-├── TaskResultSchemaIntegrationTest.java      # task_result 表结构与放宽后的归属 CHECK
-├── TaskCompleteIntegrationTest.java          # 首次提交成功 / 失败、落库字段、400 / 404
-├── TaskCompleteGuardsIntegrationTest.java    # 非 claimed 410、惰性过期、归属 409、instance_id 409
+├── TaskResultSchemaIntegrationTest.java      # task_result 三列结构与放宽后的归属 CHECK
+├── TaskCompleteIntegrationTest.java          # 首次提交成功 / 失败、结果体原样落库、协议 400 / 404
+├── TaskCompleteGuardsIntegrationTest.java    # 非 claimed 410、惰性过期、归属 409
+├── TaskCompleteResultValidatorIntegrationTest.java   # 按执行器分派的结果校验器、400 / 500、幂等短路
+├── ResultValidatorRegistryStartupIntegrationTest.java # 重复声明执行器则启动失败
 ├── TaskCompleteIdempotencyIntegrationTest.java       # 重复提交幂等、并发、与扫描竞争、回滚
 ├── TaskCompleteUnavailableIntegrationTest.java       # 提交结果数据库不可用 503
 └── AdminTaskResultIntegrationTest.java       # 管理端结果查询与未完成 404
@@ -201,7 +204,7 @@ backend
 | POST | `/api/admin/tasks` | 新增任务，返回 201 与任务管理视图（含 `payload`） |
 | GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
 | GET | `/api/admin/tasks/{task_id}` | 任务详情，含完整 `payload` |
-| GET | `/api/admin/tasks/{task_id}/result` | 任务结果视图（结果表九字段）；任务不存在或尚未完成返回 404「任务结果不存在」 |
+| GET | `/api/admin/tasks/{task_id}/result` | 任务结果视图（三字段 `task_id` / `result` / `completed_at`，`result` 原样回显）；任务不存在或尚未完成返回 404「任务结果不存在」 |
 
 任务接口的请求体与响应形状：
 
@@ -218,7 +221,11 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | --- | --- | --- |
 | POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
 | POST | `/api/tasks/{task_id}/heartbeat` | 续租；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属不符 409，租约失效 410，数据库不可用 503 |
-| POST | `/api/tasks/{task_id}/complete` | 回传执行结果；命中 200 返回 `{accepted}`，请求体不合规 400，任务不存在 404，归属或 `instance_id` 不符 409，非 `claimed` / 租约失效 410，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, status, result}`；命中 200 返回 `{accepted}`，协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属不符 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
+
+complete 的请求体顶层只有 `worker_id`、`status`、`result` 三个协议键（多键或缺键 400）：`worker_id` 非空字符串、上限 128 字符；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
+
+结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。本轮只有 `swebench_generate` 的实现，它只要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，其余字段一律放行。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务的同 `worker_id` 重复提交 200 短路，不跑校验器、不改库。结果校验器只作用于 complete 入站，与任务创建侧的载荷校验是两条路。
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
 领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，五个键：`task_id`、`agent_config_id`、`executor`、`payload`、`lease_seconds`。

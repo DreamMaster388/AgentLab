@@ -1,5 +1,7 @@
 package com.agentlab;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,14 +13,16 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 04 管理端结果查询：返回管理端包装体，数据只含结果表九字段；任务不存在、或任务存在但
- * 尚未完成（{@code pending} / {@code claimed} / {@code expired}）一律 404「任务结果不存在」。
+ * 04 管理端结果查询：返回管理端包装体，数据恰好三字段（{@code task_id} / {@code result} /
+ * {@code completed_at}），{@code result} 与提交的结果体等价；任务不存在、或任务存在但尚未完成
+ * （{@code pending} / {@code claimed} / {@code expired}）一律 404「任务结果不存在」。
  *
  * <p>期望值来自规格：字段集字面量、状态码与文案，不由被测代码推导。
  */
@@ -28,6 +32,8 @@ class AdminTaskResultIntegrationTest {
 
     private static final String NOT_FOUND_DETAIL = "任务结果不存在";
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     @Autowired
     private TestRestTemplate restTemplate;
 
@@ -35,56 +41,54 @@ class AdminTaskResultIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("已 succeeded 的任务查结果：200 包装体，数据含九字段且取值与提交一致")
+    @DisplayName("已 succeeded 的任务查结果：200 包装体，数据恰好三字段，result 与提交的结果体等价")
     void succeededTaskResultIsQueryable() {
         String taskId = claimedTask("worker-admin", "admin__case-1");
-        Map<String, Object> body = okBody("worker-admin", "admin__case-1", "admin__case-1", "diff --git a/x b/x\n+fix\n");
-        complete(taskId, body);
+        Map<String, Object> result = swebenchResult("admin__case-1", "diff --git a/x b/x\n+fix\n");
+        complete(taskId, body("worker-admin", "ok", result));
 
         ResponseEntity<Map> response = restTemplate.getForEntity(
                 "/api/admin/tasks/" + taskId + "/result", Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> data = dataOf(response);
-        assertThat(data).containsOnlyKeys(
-                "task_id", "instance_id", "model_patch", "error", "steps", "tokens",
-                "total_cost", "duration_seconds", "completed_at");
+        assertThat(data).containsOnlyKeys("task_id", "result", "completed_at");
         assertThat(data.get("task_id")).isEqualTo(taskId);
-        assertThat(data.get("instance_id")).isEqualTo("admin__case-1");
-        assertThat(data.get("model_patch")).isEqualTo("diff --git a/x b/x\n+fix\n");
-        assertThat(data.get("error")).isNull();
-        assertThat(((Number) data.get("steps")).intValue()).isEqualTo(30);
-        assertThat(((Number) data.get("tokens")).longValue()).isEqualTo(260981L);
-        assertThat(((Number) data.get("total_cost")).doubleValue()).isEqualTo(0.0759);
-        assertThat(((Number) data.get("duration_seconds")).doubleValue()).isEqualTo(92.305);
         assertThat(data.get("completed_at")).isNotNull();
+        assertThat((Object) JSON.valueToTree(data.get("result"))).as("result 原样回显")
+                .isEqualTo(JSON.valueToTree(result));
     }
 
     @Test
-    @DisplayName("已 failed 的任务查结果：200，error 是当次提交的错误文本")
-    void failedTaskResultIsQueryable() {
-        String taskId = claimedTask("worker-admin-fail", "admin__case-2");
-        complete(taskId, errorBody("worker-admin-fail", "admin__case-2", "RuntimeError: boom"));
-
-        ResponseEntity<Map> response = restTemplate.getForEntity(
-                "/api/admin/tasks/" + taskId + "/result", Map.class);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        Map<String, Object> data = dataOf(response);
-        assertThat(data.get("error")).isEqualTo("RuntimeError: boom");
-        assertThat(data.get("model_patch")).isEqualTo("");
-    }
-
-    @Test
-    @DisplayName("ok 提交的任务，查询结果里的 error 为空（对应库里的 NULL）")
-    void okSubmissionErrorIsNull() {
-        String taskId = claimedTask("worker-admin-ok", "admin__case-3");
-        complete(taskId, okBody("worker-admin-ok", "admin__case-3", "admin__case-3", "patch"));
+    @DisplayName("结果体里的任意键（含嵌套与未知字段）在管理端原样可见")
+    void arbitraryResultKeysAreEchoed() {
+        String taskId = claimedTask("worker-admin-extra", "admin__case-8");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", "admin__case-8");
+        result.put("nested", Map.of("k", List.of(1, 2, 3)));
+        result.put("unknown_metric", 12.5);
+        complete(taskId, body("worker-admin-extra", "ok", result));
 
         Map<String, Object> data = dataOf(restTemplate.getForEntity(
                 "/api/admin/tasks/" + taskId + "/result", Map.class));
 
-        assertThat(data.get("error")).isNull();
+        assertThat((Object) JSON.valueToTree(data.get("result"))).isEqualTo(JSON.valueToTree(result));
+    }
+
+    @Test
+    @DisplayName("已 failed 的任务查结果：200，结果体里的错误文本是当次提交的那份")
+    void failedTaskResultIsQueryable() {
+        String taskId = claimedTask("worker-admin-fail", "admin__case-2");
+        complete(taskId, body("worker-admin-fail", "error",
+                swebenchErrorResult("admin__case-2", "RuntimeError: boom")));
+
+        ResponseEntity<Map> response = restTemplate.getForEntity(
+                "/api/admin/tasks/" + taskId + "/result", Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode stored = JSON.valueToTree(dataOf(response).get("result"));
+        assertThat(stored.get("error").textValue()).isEqualTo("RuntimeError: boom");
+        assertThat(stored.get("model_patch").textValue()).isEqualTo("");
     }
 
     @Test
@@ -119,7 +123,7 @@ class AdminTaskResultIntegrationTest {
     @DisplayName("重复查询返回同一份结果，查询本身不产生写入")
     void repeatedQueryIsStable() {
         String taskId = claimedTask("worker-admin-rep", "admin__case-6");
-        complete(taskId, okBody("worker-admin-rep", "admin__case-6", "admin__case-6", "patch"));
+        complete(taskId, body("worker-admin-rep", "ok", swebenchResult("admin__case-6", "patch")));
         Map<String, Object> before = jdbcTemplate.queryForMap(
                 "select * from task_result where task_id = ?", taskId);
 
@@ -137,7 +141,7 @@ class AdminTaskResultIntegrationTest {
     @DisplayName("任务管理视图与列表的字段集保持不变，不带结果内容")
     void adminTaskViewStaysFreeOfResult() {
         String taskId = claimedTask("worker-admin-view", "admin__case-7");
-        complete(taskId, okBody("worker-admin-view", "admin__case-7", "admin__case-7", "patch"));
+        complete(taskId, body("worker-admin-view", "ok", swebenchResult("admin__case-7", "patch")));
 
         Map<String, Object> detail = dataOf(restTemplate.getForEntity("/api/admin/tasks/" + taskId, Map.class));
         assertThat(detail).containsOnlyKeys(
@@ -146,7 +150,7 @@ class AdminTaskResultIntegrationTest {
         ResponseEntity<Map> list = restTemplate.getForEntity(
                 "/api/admin/tasks?page=1&size=5", Map.class);
         Map<String, Object> page = (Map<String, Object>) list.getBody().get("data");
-        Map<String, Object> first = ((java.util.List<Map<String, Object>>) page.get("items")).get(0);
+        Map<String, Object> first = ((List<Map<String, Object>>) page.get("items")).get(0);
         assertThat(first).containsOnlyKeys(
                 "task_id", "agent_config_id", "executor", "status", "created_at", "updated_at");
     }
@@ -165,33 +169,34 @@ class AdminTaskResultIntegrationTest {
         assertThat(response.getStatusCode()).as("提交结果").isEqualTo(HttpStatus.OK);
     }
 
-    private static Map<String, Object> okBody(String workerId, String payloadInstanceId,
-                                              String submittedInstanceId, String modelPatch) {
+    private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
-        body.put("status", "ok");
-        body.put("instance_id", submittedInstanceId);
-        body.put("model_patch", modelPatch);
-        body.put("error", "");
-        body.put("steps", 30);
-        body.put("tokens", 260981);
-        body.put("total_cost", 0.0759);
-        body.put("duration_seconds", 92.305);
+        body.put("status", status);
+        body.put("result", result);
         return body;
     }
 
-    private static Map<String, Object> errorBody(String workerId, String instanceId, String error) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("worker_id", workerId);
-        body.put("status", "error");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", "");
-        body.put("error", error);
-        body.put("steps", 0);
-        body.put("tokens", 0);
-        body.put("total_cost", 0);
-        body.put("duration_seconds", 0);
-        return body;
+    private static Map<String, Object> swebenchResult(String instanceId, String modelPatch) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", instanceId);
+        result.put("model_patch", modelPatch);
+        result.put("error", "");
+        result.put("steps", 30);
+        result.put("tokens", 260981);
+        result.put("total_cost", 0.0759);
+        result.put("duration_seconds", 92.305);
+        return result;
+    }
+
+    private static Map<String, Object> swebenchErrorResult(String instanceId, String error) {
+        Map<String, Object> result = swebenchResult(instanceId, "");
+        result.put("error", error);
+        result.put("steps", 0);
+        result.put("tokens", 0);
+        result.put("total_cost", 0);
+        result.put("duration_seconds", 0);
+        return result;
     }
 
     private String newConfig() {

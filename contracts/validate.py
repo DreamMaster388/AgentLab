@@ -3,8 +3,8 @@
 用法（需要一个带 jsonschema 的解释器，系统 python3 通常已有）：
     /usr/bin/python3 contracts/validate.py
 
-除正向校验示例外，还会跑一组反向用例，确保关键约束（status 与 error 联动、
-未知字段拒绝、wait_seconds 上限、payload 不含 gold patch 等）真的生效。
+除正向校验示例外，还会跑一组反向用例，确保关键约束（result 必须是对象、
+顶层未知字段拒绝、wait_seconds 上限、payload 不含 gold patch 等）真的生效。
 """
 
 from __future__ import annotations
@@ -84,6 +84,14 @@ def main() -> int:
     envelope = _example("task-envelope/astropy-12907.json")
     capability = _example("claim/swebench-worker.json")
 
+    # 结果体是自由 JSON 对象：任意键、空对象都放行（内容由执行器的结果校验器决定）
+    ok &= _accept("task-result.schema.json",
+                  {"worker_id": "w", "status": "ok", "result": {}},
+                  "结果体为空对象")
+    ok &= _accept("task-result.schema.json",
+                  {"worker_id": "w", "status": "ok", "result": {"unknown_metric": 12.5, "nested": {"k": [1]}}},
+                  "结果体带未知键与嵌套")
+
     ok &= _accept("capability.schema.json",
                   {"worker_id": "w", "executors": ["swebench_generate", "swebench_judge"]},
                   "capability 两个执行器")
@@ -92,17 +100,22 @@ def main() -> int:
                   "capability wait_seconds=0")
 
     for mutate, label in (
-        (lambda d: d.update(error="boom"), "status=ok 但 error 非空"),
-        (lambda d: d.update(agent_config_id="full"), "result 出现 agent_config_id"),
-        (lambda d: d.update(task_id="8f3c2d1e-5a4b-4c7d-9e0f-1a2b3c4d5e6f"), "result 出现 task_id"),
+        (lambda d: d.pop("result"), "缺 result"),
+        (lambda d: d.update(result="text"), "result 不是对象"),
+        (lambda d: d.update(result=None), "result 为 null"),
+        (lambda d: d.update(status="done"), "status 非法"),
+        (lambda d: d.pop("worker_id"), "缺 worker_id"),
+        (lambda d: d.update(instance_id="astropy__astropy-12907"), "顶层出现旧的执行器字段"),
+        (lambda d: d.update(model_patch="diff"), "顶层出现旧的 model_patch"),
     ):
         doc = json.loads(json.dumps(ok_result))
         mutate(doc)
         ok &= _reject("task-result.schema.json", doc, label)
 
-    doc = json.loads(json.dumps(err_result))
-    doc["error"] = ""
-    ok &= _reject("task-result.schema.json", doc, "status=error 但 error 为空")
+    ok &= _reject("task-result.schema.json",
+                  {"worker_id": "", "status": "ok", "result": {}}, "worker_id 为空串")
+    ok &= _reject("task-result.schema.json",
+                  {"worker_id": "x" * 129, "status": "ok", "result": {}}, "worker_id 超长")
 
     for mutate, label in (
         (lambda d: d.update(wait_seconds=120), "wait_seconds 超上限"),
