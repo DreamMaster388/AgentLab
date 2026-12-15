@@ -6,6 +6,8 @@ import com.agentlab.dto.AdminTaskSummary;
 import com.agentlab.dto.AdminTaskView;
 import com.agentlab.dto.CreateTaskRequest;
 import com.agentlab.dto.PageResult;
+import com.agentlab.dto.TaskResultView;
+import com.agentlab.service.TaskCompleteService;
 import com.agentlab.service.TaskService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -28,6 +30,8 @@ public class AdminTaskController {
 
     private final TaskService taskService;
 
+    private final TaskCompleteService taskCompleteService;
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResult<AdminTaskView> create(@RequestBody CreateTaskRequest request) {
@@ -46,6 +50,19 @@ public class AdminTaskController {
         AdminTaskView view = taskService.findById(taskId);
         if (view == null) {
             throw new NotFoundException("任务不存在");
+        }
+        return ApiResult.ok(view);
+    }
+
+    /**
+     * 任务结果查询：只有已完成的任务才有结果，未完成（或任务不存在）一律 404
+     * 「任务结果不存在」——「有没有结果」等价于「结果表有没有行」。
+     */
+    @GetMapping("/{taskId}/result")
+    public ApiResult<TaskResultView> result(@PathVariable String taskId) {
+        TaskResultView view = taskCompleteService.findResult(taskId);
+        if (view == null) {
+            throw new NotFoundException("任务结果不存在");
         }
         return ApiResult.ok(view);
     }

@@ -99,8 +99,9 @@ SQL
 | V2 | `V2__create_task.sql` | `task` 表：UUID 主键、配置外键（`ON DELETE RESTRICT`）、`executor`、JSON `payload`、`status`、两个时间戳；队列索引 `(status, executor, created_at)`、列表索引 `created_at`、状态与执行器各一条 CHECK |
 | V3 | `V3__add_task_claim_columns.sql` | `task` 加领取归属三列 `worker_id` / `claimed_at` / `lease_expires_at`（均可空），并加 CHECK 保证已领的行三列非空、其余状态三列皆空；租约时长本身不落库 |
 | V4 | `V4__relax_task_claim_ownership_for_expired.sql` | 放宽归属 CHECK：`expired` 的行保留归属三列（`claimed` 仍要求三列全非空、其余状态仍要求三列全空） |
+| V5 | `V5__create_task_result.sql` | 新增 `task_result` 表（主键 `task_id` 兼外键 `ON DELETE RESTRICT`、`model_patch` 为 `MEDIUMTEXT`、`error` 可空）；归属 CHECK 再放宽，`succeeded` / `failed` 也保留归属三列，只剩 `pending` 要求全空 |
 
-`task` 表含领取归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数；结果属于 complete 轮。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+`task` 表含领取归属四状态（`claimed` / `expired` / `succeeded` / `failed`）保留的归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
 
 手动建库（仅当不想用自动建库时）：
 
@@ -143,7 +144,13 @@ backend/src/test/java/com/agentlab
 ├── TaskHeartbeatIntegrationTest.java         # 续租命中 / 400 / 404 / 409 / 410 与落库
 ├── TaskHeartbeatConfiguredLeaseIntegrationTest.java  # 租约配置项对响应与落库同步生效
 ├── TaskHeartbeatUnavailableIntegrationTest.java      # 心跳数据库不可用 503
-└── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约、幂等
+├── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约、幂等
+├── TaskResultSchemaIntegrationTest.java      # task_result 表结构与放宽后的归属 CHECK
+├── TaskCompleteIntegrationTest.java          # 首次提交成功 / 失败、落库字段、400 / 404
+├── TaskCompleteGuardsIntegrationTest.java    # 非 claimed 410、惰性过期、归属 409、instance_id 409
+├── TaskCompleteIdempotencyIntegrationTest.java       # 重复提交幂等、并发、与扫描竞争、回滚
+├── TaskCompleteUnavailableIntegrationTest.java       # 提交结果数据库不可用 503
+└── AdminTaskResultIntegrationTest.java       # 管理端结果查询与未完成 404
 ```
 
 ```bash
@@ -194,6 +201,7 @@ backend
 | POST | `/api/admin/tasks` | 新增任务，返回 201 与任务管理视图（含 `payload`） |
 | GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
 | GET | `/api/admin/tasks/{task_id}` | 任务详情，含完整 `payload` |
+| GET | `/api/admin/tasks/{task_id}/result` | 任务结果视图（结果表九字段）；任务不存在或尚未完成返回 404「任务结果不存在」 |
 
 任务接口的请求体与响应形状：
 
@@ -210,6 +218,7 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | --- | --- | --- |
 | POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
 | POST | `/api/tasks/{task_id}/heartbeat` | 续租；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属不符 409，租约失效 410，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/complete` | 回传执行结果；命中 200 返回 `{accepted}`，请求体不合规 400，任务不存在 404，归属或 `instance_id` 不符 409，非 `claimed` / 租约失效 410，数据库不可用 503 |
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
 领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，五个键：`task_id`、`agent_config_id`、`executor`、`payload`、`lease_seconds`。

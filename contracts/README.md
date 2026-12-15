@@ -20,6 +20,7 @@
 | POST | `/api/tasks/claim` | `capability.schema.json` | 200 + `task-envelope.schema.json`；无任务 204 |
 | POST | `/api/tasks/{task_id}/heartbeat` | `{worker_id}` | 200 + `{lease_seconds}` |
 | POST | `/api/tasks/{task_id}/complete` | `task-result.schema.json` | 200 + `{accepted}` |
+| GET | `/api/admin/tasks/{task_id}/result` | — | 200 + 管理端包装体，`data` 为结果视图九字段；任务不存在或未完成 404「任务结果不存在」 |
 | GET | `/api/agent-configs/{agent_config_id}` | — | 200 + `agent-config.schema.json` |
 
 错误统一为 `{"detail": "<message>"}`：404 任务或配置不存在、409 任务不属于该 worker、410 租约失效、400 请求体不合法。

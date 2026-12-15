@@ -162,13 +162,8 @@ class TaskHeartbeatIntegrationTest {
     void nonClaimedStatusesReturn410ForAnyWorker() {
         for (String status : List.of("expired", "succeeded", "failed")) {
             String taskId = claimedTask("worker-owner-" + status, 60);
-            // 这些终点状态不允许保留归属列（expired 允许），按当前约束决定是否清空归属
-            if ("expired".equals(status)) {
-                jdbcTemplate.update("update task set status = 'expired' where task_id = ?", taskId);
-            } else {
-                jdbcTemplate.update("update task set status = ?, worker_id = null, claimed_at = null, "
-                        + "lease_expires_at = null where task_id = ?", status, taskId);
-            }
+            // 三个终态都保留归属三列（V5 起 succeeded / failed 也保留）
+            jdbcTemplate.update("update task set status = ? where task_id = ?", status, taskId);
 
             for (String caller : List.of("worker-owner-" + status, "worker-other")) {
                 ResponseEntity<Map> response = heartbeat(taskId, caller);

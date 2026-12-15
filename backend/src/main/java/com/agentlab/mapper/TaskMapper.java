@@ -1,6 +1,7 @@
 package com.agentlab.mapper;
 
 import com.agentlab.entity.Task;
+import com.agentlab.entity.TaskCompleteState;
 import com.agentlab.entity.TaskLeaseState;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
@@ -129,4 +130,42 @@ public interface TaskMapper extends BaseMapper<Task> {
                AND lease_expires_at <= NOW(3)
             """)
     int expireOverdueLeases();
+
+    /**
+     * 锁住一行并读出完成判定所需的快照。
+     *
+     * <p>判定与「改状态 + 插入结果」必须在同一个事务里、并且锁住同一行：否则「读到仍是
+     * claimed 且未过期」与「写入终态」之间，过期扫描器可以把行刷成 {@code expired}，
+     * 结果就会落进一条已过期的任务。
+     *
+     * <p>{@code lease_expired} 由数据库时钟比较得出，不在应用侧用读出的时间戳再算一次；
+     * {@code instance_id} 直接从 JSON 载荷里取，用于比对提交的结果。
+     */
+    @Select("""
+            SELECT status,
+                   worker_id,
+                   payload ->> '$.instance_id' AS instance_id,
+                   (lease_expires_at IS NOT NULL AND lease_expires_at <= NOW(3)) AS lease_expired
+              FROM task
+             WHERE task_id = #{taskId}
+               FOR UPDATE
+            """)
+    TaskCompleteState selectCompleteStateForUpdate(@Param("taskId") String taskId);
+
+    /**
+     * 把任务置为终态 {@code succeeded} / {@code failed}，归属三列与租约保持不动。
+     *
+     * <p>条件里重复了 {@code status = 'claimed'} 与 {@code worker_id} 是兜底：行已被本事务
+     * 锁住，正常路径不会变，影响行数能让「没改到」变成可见的失败。
+     */
+    @Update("""
+            UPDATE task
+               SET status = #{status}
+             WHERE task_id = #{taskId}
+               AND worker_id = #{workerId}
+               AND status = 'claimed'
+            """)
+    int markFinished(@Param("taskId") String taskId,
+                     @Param("workerId") String workerId,
+                     @Param("status") String status);
 }
