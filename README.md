@@ -98,8 +98,9 @@ SQL
 | V1 | `V1__create_agent_config.sql` | `agent_config` 表：UUID 主键、名称/描述、JSON 配置列、两个时间戳 |
 | V2 | `V2__create_task.sql` | `task` 表：UUID 主键、配置外键（`ON DELETE RESTRICT`）、`executor`、JSON `payload`、`status`、两个时间戳；队列索引 `(status, executor, created_at)`、列表索引 `created_at`、状态与执行器各一条 CHECK |
 | V3 | `V3__add_task_claim_columns.sql` | `task` 加领取归属三列 `worker_id` / `claimed_at` / `lease_expires_at`（均可空），并加 CHECK 保证已领的行三列非空、其余状态三列皆空；租约时长本身不落库 |
+| V4 | `V4__relax_task_claim_ownership_for_expired.sql` | 放宽归属 CHECK：`expired` 的行保留归属三列（`claimed` 仍要求三列全非空、其余状态仍要求三列全空） |
 
-`task` 表含领取归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段：租约时长可由 `lease_expires_at - claimed_at` 推出，结果属于 complete 轮。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+`task` 表含领取归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数；结果属于 complete 轮。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
 
 手动建库（仅当不想用自动建库时）：
 
@@ -137,7 +138,12 @@ backend/src/test/java/com/agentlab
 ├── TaskClaimSchemaIntegrationTest.java       # 领取归属三列与 CHECK 约束
 ├── TaskClaimIntegrationTest.java             # 领取命中 / 204 / 400 / 租约落库
 ├── TaskClaimLongPollingIntegrationTest.java  # 长轮询挂起、命中与超时
-└── TaskClaimConcurrencyIntegrationTest.java  # 并发领取不重复分配
+├── TaskClaimConcurrencyIntegrationTest.java  # 并发领取不重复分配
+├── TaskLeaseSchemaIntegrationTest.java       # 放宽后的归属 CHECK（expired 保留归属）
+├── TaskHeartbeatIntegrationTest.java         # 续租命中 / 400 / 404 / 409 / 410 与落库
+├── TaskHeartbeatConfiguredLeaseIntegrationTest.java  # 租约配置项对响应与落库同步生效
+├── TaskHeartbeatUnavailableIntegrationTest.java      # 心跳数据库不可用 503
+└── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约、幂等
 ```
 
 ```bash
@@ -203,11 +209,18 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/heartbeat` | 续租；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属不符 409，租约失效 410，数据库不可用 503 |
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
 领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，五个键：`task_id`、`agent_config_id`、`executor`、`payload`、`lease_seconds`。
 
 并发领取用 `FOR UPDATE SKIP LOCKED` 跳过被别的事务锁住的行，因此同一条任务最多被分配一次；队列顺序按 `(created_at, task_id)` 全局 FIFO。租约默认 60 秒，可用 `agentlab.claim.lease-seconds` 调整，`claimed_at` 与 `lease_expires_at` 由数据库时钟计算，`lease_seconds` 本身不落库。
+
+心跳的请求体只有 `{"worker_id": ...}`，同样严格校验：缺字段、非字符串、空串、超长、未知字段都返回 400。命中时把 `lease_expires_at` 重置为「此刻 + `lease_seconds`」，`claimed_at` 保持首次领取时刻，续租次数与总时长都不设上限；响应只有 `{"lease_seconds": ...}` 一个键，取当下的配置值。
+
+心跳的判定顺序是**过期优先于归属**：任务不存在 404；状态不是 `claimed`（已 `expired` / `succeeded` / `failed`）一律 410，不看 `worker_id`；仍 `claimed` 但租约已到期一律 410，并在同一条条件更新里顺手把该行标成 `expired`；只有仍是 `claimed`、未过期、`worker_id` 不一致才返回 409。`expired` 是终态，**不自动重投**回待领取队列。
+
+过期回收有两条路径、同时生效：心跳路径上的被动判定，加上一个每进程每 5 秒跑一次的补充扫描器（周期硬编码、不做配置项），单条条件更新批量把过期行刷成 `expired`，多实例同时扫天然幂等、不需要分布式锁。`expired` 的行保留 `worker_id` / `claimed_at` / `lease_expires_at` 三列作为排查痕迹，所以「归属列非空 ⇔ 状态为 claimed」这条不变量自本轮起不再成立。
 
 探针：
 

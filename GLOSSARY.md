@@ -46,11 +46,11 @@ worker 用 `POST /api/tasks/claim` 上报能力、从待领取队列里取走一
 
 「挂起」期间不持有数据库连接，也不持有任何行锁。并发领取偶发死锁（改 `status` 会动队列索引的首列），尝试层做有界重试，重试耗尽才翻译成 503。
 
-避免使用：轮询扫描（会与后台扫描混淆）、等待队列。
+避免使用：轮询扫描（会与过期回收的周期扫描器混淆）、等待队列。
 
 ## 任务状态（task status）
 
-`task.status` 的取值：`pending` / `claimed` / `succeeded` / `failed` / `expired`，与 `contracts/openapi.yaml` 的任务生命周期一致。任务创建只产生 `pending`，领取写入 `claimed`；`succeeded` / `failed` / `expired` 由后续 complete 与租约到期轮写入，本轮不产生。
+`task.status` 的取值：`pending` / `claimed` / `succeeded` / `failed` / `expired`，与 `contracts/openapi.yaml` 的任务生命周期一致。任务创建只产生 `pending`，领取写入 `claimed`，租约到期写入 `expired`（见「过期回收」）；`succeeded` / `failed` 由后续 complete 轮写入。
 
 避免使用：任务阶段、任务结果（结果另有「执行结果」）。
 
@@ -88,19 +88,29 @@ complete 结果只带核心字段：`instance_id`、`model_patch`、`error`、`s
 
 ## 租约（lease）
 
-平台授予某个 worker 独占执行某任务的时限，默认 60 秒（配置项 `agentlab.claim.lease-seconds`），随任务信封的 `lease_seconds` 下发，同时落成任务记录的 `lease_expires_at`（`claimed_at + lease_seconds`，由数据库时钟计算）。worker 执行期间通过心跳续租；租约到期后任务标记 expired，迟到的 heartbeat 与 complete 返回 410。
+平台授予某个 worker 独占执行某任务的时限，默认 60 秒（配置项 `agentlab.claim.lease-seconds`）。领取时随任务信封的 `lease_seconds` 下发，同时落成任务记录的 `lease_expires_at`（`claimed_at + lease_seconds`，由数据库时钟计算）；此后每次心跳把 `lease_expires_at` 重置为 `NOW(3) + lease_seconds`，`claimed_at` 保持首次领取时刻不变，续租无上限（不设最长执行时长、不设最大续租次数）。
 
-`lease_seconds` 本身不落库：它是领取时的租约参数，不是任务固有属性；能从 `lease_expires_at - claimed_at` 推出的东西不再存一份。
+`lease_seconds` 不落库：它始终取当下的配置值，不是任务固有属性。**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，库里的两列推不出当前租约时长，别再用「两列之差」反推或断言租约参数。
 
-claim 轮**到期不自动重投**，是否重新入队由平台决定。
+租约到期即任务进入终态 `expired`（见「过期回收」）；`expired` **不自动重投**回待领取队列，是否重新入队由平台后续决定。
 
 避免使用：超时（会与 worker 本地的 `task_timeout` 混淆）、锁定。
 
 ## 心跳（heartbeat）
 
-worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
+worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求体只有 `{"worker_id": ...}`（严格校验，未知字段 / 缺失 / 空串 400），响应只有 `{"lease_seconds": ...}`。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
+
+心跳的判定顺序固定：行不存在 404；不是 `claimed`（`expired` / `succeeded` / `failed`）一律 410，不看 `worker_id`；仍是 `claimed` 但 `lease_expires_at` 已过期一律 410，并在同一条条件 UPDATE 里顺手把该行刷成 `expired`；`claimed`、未过期、`worker_id` 不一致才 409。即**过期优先于归属**：一个已过期的任务对任何 worker 都是 410，而不是「别人的任务」的 409。数据库不可用统一 503。
 
 避免使用：进度上报、保活。
+
+## 过期回收（lease expiry）
+
+租约到期的任务由 `claimed` 翻成终态 `expired`，写这条状态转换的路径有两条，同时生效：心跳路径上的被动判定（见「心跳」），以及每进程一个的补充扫描器——周期硬编码 5 秒，每次执行一条条件 UPDATE（`status = 'claimed' AND lease_expires_at <= NOW(3)`），天然多实例安全，不加分布式锁。两条路径写的是同一个状态，谁先到都等价。
+
+`expired` 的行**保留** `worker_id` / `claimed_at` / `lease_expires_at` 三列作为归属痕迹（数据库 CHECK 按此放宽：`claimed` 与 `expired` 要求三列非空，其余状态要求三列全空）。不写「已过期但仍保留 `claimed` 状态」的行：过期是可被数据库观察到的状态，不是读者脑子里的判断。
+
+避免使用：超时回收、失效清理、租约释放。
 
 ## agent 配置（agent config）
 
@@ -148,8 +158,10 @@ complete 请求体不嵌套 `result` 子对象，执行器产出的字段直接�
 
 ## 本轮范围（this round）
 
-任务领取的交付范围：worker 用 `POST /api/tasks/claim` 按自己声明的 `executors` 从待领取队列领取一条任务，并发领取时同一条最多分配一次；长轮询按固定 5s 扫描周期在请求内挂起，`wait_seconds` 用尽返回 204；`lease_seconds` 默认 60。明确不在本轮：heartbeat / complete、worker 注册、租约到期自动重投、前端页面、任务取消/删除、判分自动入队、能力缓存与限流。
+续租与过期回收的交付范围：worker 用 `POST /api/tasks/{task_id}/heartbeat` 续租，续租把 `lease_expires_at` 重置为 `NOW(3) + lease_seconds`、无上限；过期由两条路径识别——心跳路径上的被动判定与每进程 5s 周期的补充扫描器，两条都写入终态 `expired`；迟到的 heartbeat 返回 410，`expired` 保留归属三列。明确不在本轮：complete 端点、租约到期自动重投、worker 注册、前端页面、任务取消/删除、判分自动入队、能力缓存与限流；MyCode 的 worker 代码不改（其 heartbeat 线程已对齐）。
 
-上一轮（任务创建与管理端查询）已交付：任务创建、管理端列表与详情、被引用配置禁止删除。
+上一轮（任务领取）已交付：`POST /api/tasks/claim` 领取、5s 请求内长轮询、`lease_seconds` 默认 60、并发领取同一任务最多分配一次。
+
+上上轮（任务创建与管理端查询）已交付：任务创建、管理端列表与详情、被引用配置禁止删除。
 
 避免使用：MVP、最小可用版本（过泛）。
