@@ -107,13 +107,19 @@ public class CapabilityValidator {
      * 因为夹紧会让调用方以为自己的配置生效了。
      */
     private static BigDecimal requireWaitSeconds(JsonNode node) {
-        if (node == null || node.isNull()) {
+        if (node == null) {
             return BigDecimal.valueOf(30);
         }
         if (!node.isNumber()) {
             throw new BadRequestException("wait_seconds 必须是数字");
         }
-        BigDecimal waitSeconds = node.decimalValue();
+        BigDecimal waitSeconds;
+        try {
+            waitSeconds = node.decimalValue();
+        } catch (NumberFormatException ex) {
+            // 1e309 这类超出 double 表示范围的 JSON 数字会解析成 Infinity，无法转成 BigDecimal
+            throw new BadRequestException("wait_seconds 必须在 0 到 60 之间");
+        }
         if (waitSeconds.signum() < 0 || waitSeconds.compareTo(MAX_WAIT_SECONDS) > 0) {
             throw new BadRequestException("wait_seconds 必须在 0 到 60 之间");
         }

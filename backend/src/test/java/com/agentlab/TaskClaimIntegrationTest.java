@@ -7,7 +7,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -150,6 +154,11 @@ class TaskClaimIntegrationTest {
         String configId = createConfig("请求体不合规");
         String taskId = createTask(configId, examplePayload());
 
+        Map<String, Object> nullWaitSeconds = new LinkedHashMap<>();
+        nullWaitSeconds.put("worker_id", "w");
+        nullWaitSeconds.put("executors", List.of("swebench_generate"));
+        nullWaitSeconds.put("wait_seconds", null);
+
         List<Map<String, Object>> invalidBodies = List.of(
                 Map.of(),
                 Map.of("executors", List.of("swebench_generate")),
@@ -159,6 +168,7 @@ class TaskClaimIntegrationTest {
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", -1),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", 61),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", "30"),
+                nullWaitSeconds,
                 Map.of("worker_id", "", "executors", List.of("swebench_generate")),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "unknown_field", 1),
                 Map.of("worker_id", "w", "executors", "swebench_generate")
@@ -172,6 +182,24 @@ class TaskClaimIntegrationTest {
             assertThat(String.valueOf(error.get("detail"))).isNotBlank();
         }
 
+        assertThat(statusOf(taskId)).as("非法请求不消耗任务").isEqualTo("pending");
+    }
+
+    @Test
+    @DisplayName("wait_seconds 超出可表示范围的数字返回 400，而不是 500")
+    void hugeWaitSecondsNumberReturns400() {
+        String configId = createConfig("超大等待时长");
+        String taskId = createTask(configId, examplePayload());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        String rawBody = "{\"worker_id\":\"w\",\"executors\":[\"swebench_generate\"],\"wait_seconds\":1e309}";
+
+        ResponseEntity<Map> response = restTemplate.exchange(
+                "/api/tasks/claim", HttpMethod.POST, new HttpEntity<>(rawBody, headers), Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).containsOnlyKeys("detail");
         assertThat(statusOf(taskId)).as("非法请求不消耗任务").isEqualTo("pending");
     }
 

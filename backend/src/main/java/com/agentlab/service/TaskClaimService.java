@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
@@ -69,9 +70,10 @@ public class TaskClaimService {
      * 领取一条任务，按 {@code waitSeconds} 挂起重试；最终仍无任务返回 {@code null}，
      * 由控制器翻译成 204。
      *
-     * <p>数据库访问异常统一翻译成 {@link ServiceUnavailableException}：对本接口而言
-     * 「取不到连接」与「查询超时」都是「现在不行、稍后可能行」，worker 据此退避重试；
-     * 其它异常保持原样上抛，不伪装成可重试。
+     * <p>数据库访问异常（含开启/提交事务阶段取不到连接、超时抛出的
+     * {@link TransactionException}）统一翻译成 {@link ServiceUnavailableException}：
+     * 对本接口而言「取不到连接」与「查询超时」都是「现在不行、稍后可能行」，worker 据此
+     * 退避重试；其它异常保持原样上抛，不伪装成可重试。
      */
     public Map<String, Object> claim(String workerId, List<String> executors, BigDecimal waitSeconds) {
         long deadline = System.nanoTime() + toNanos(waitSeconds);
@@ -102,7 +104,7 @@ public class TaskClaimService {
         for (int attempt = 1; ; attempt++) {
             try {
                 return transactionTemplate.execute(status -> claimInTransaction(workerId, executors));
-            } catch (DataAccessException ex) {
+            } catch (DataAccessException | TransactionException ex) {
                 if (isDeadlock(ex)) {
                     // 死锁意味着本事务被整体回滚，重做一遍是安全的：没有副作用需要撤销
                     if (attempt >= MAX_DEADLOCK_RETRIES) {
