@@ -1,6 +1,6 @@
 # 0008 独立 task_result 表、保留归属、按 worker_id 幂等
 
-- 状态：已接受（2026-12-15）
+- 状态：已接受（2026-12-15）；「结果表按请求体七字段建列」与「`instance_id` 不符由服务判 409」已被 ADR 0009 取代（现在表只有 `task_id` / `result` / `completed_at` 三列，`instance_id` 由 `swebench_generate` 的结果校验器判 400），其余条款继续有效
 
 `POST /api/tasks/{task_id}/complete` 的落库形态与判定语义一次定死四条。
 

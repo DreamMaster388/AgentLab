@@ -1,6 +1,6 @@
 # 0001 单层结果与最小载荷
 
-- 状态：已接受（2026-12-13）
+- 状态：已接受（2026-12-13）；complete 请求体的「单层结果」部分已被 ADR 0009 取代（顶层现为 `{worker_id, status, result}`），载荷部分继续有效
 
 worker 交回结果时，complete 请求体**就是结果本身**：执行器产出的字段直接提升到请求体顶层，不再包一层 `result` 子对象。`status` 因此只剩一处来源。契约里同时把任务载荷收窄到 SWE-bench 实例的最小运行集（`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`test_files`、`FAIL_TO_PASS`、`PASS_TO_PASS`），不下发 gold `patch`。
 
