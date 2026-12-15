@@ -1,0 +1,41 @@
+package com.agentlab.controller.worker;
+
+import com.agentlab.service.CompleteResultValidator;
+import com.agentlab.service.TaskCompleteService;
+import com.fasterxml.jackson.databind.JsonNode;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 面向 worker 的结果回传接口。
+ *
+ * <p>响应是裸对象，只含 {@code accepted} 一个键；请求体以 JSON 树接收再校验，
+ * 理由与领取、心跳一致。
+ */
+@RestController
+@RequestMapping("/api/tasks")
+@RequiredArgsConstructor
+public class WorkerTaskCompleteController {
+
+    private final CompleteResultValidator completeResultValidator;
+
+    private final TaskCompleteService taskCompleteService;
+
+    @PostMapping("/{taskId}/complete")
+    public Map<String, Object> complete(@PathVariable String taskId,
+                                        @RequestBody(required = false) JsonNode body) {
+        CompleteResultValidator.CompleteResult result = completeResultValidator.validate(body);
+        taskCompleteService.complete(taskId, result);
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("accepted", true);
+        return response;
+    }
+}

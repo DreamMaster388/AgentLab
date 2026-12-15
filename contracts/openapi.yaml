@@ -33,6 +33,8 @@ servers:
 tags:
   - name: tasks
     description: 任务领取、续租与结果回传
+  - name: admin-tasks
+    description: 管理端任务查询（响应使用管理端包装体）
   - name: agent-configs
     description: agent 配置解析
 
@@ -127,7 +129,8 @@ paths:
         请求体即结果本身（单层结构），`status` 只有这一处来源。
 
         - 重复提交已完成的任务返回 200（幂等），但不覆盖已记录的结果。
-        - 请求体中的 `worker_id` 必须与领取任务时一致。
+        - 请求体中的 `worker_id` 必须与领取任务时一致；`instance_id` 必须与任务载荷中的一致。
+        - 判定顺序：请求体校验 → 任务不存在 404 → 不是 `claimed`（含 `pending`）410 → 仍 `claimed` 但租约已到期 410（并惰性标成 `expired`）→ 归属不符 409 → `instance_id` 不符 409 → 已完成且同 worker 200（不修改库）→ 首次提交落库。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -153,9 +156,19 @@ paths:
         '404':
           $ref: '#/components/responses/TaskNotFound'
         '409':
-          $ref: '#/components/responses/TaskNotOwned'
+          description: |
+            任务仍是 `claimed` 且未过期，但 `worker_id` 与领取者不一致；
+            或 `instance_id` 与任务载荷中的不一致（归属校验在前）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                detail: "任务不属于该 worker"
         '410':
           $ref: '#/components/responses/LeaseLost'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/agent-configs/{agent_config_id}:
     get:
@@ -187,6 +200,45 @@ paths:
                   $ref: './examples/agent-config/full.json'
         '404':
           $ref: '#/components/responses/AgentConfigNotFound'
+
+  /api/admin/tasks/{task_id}/result:
+    get:
+      tags: [admin-tasks]
+      operationId: getAdminTaskResult
+      summary: 查询任务结果
+      description: |
+        管理端结果查询：响应包管理端统一包装体 `{code, message, data}`，与 worker 端点的裸对象区分。
+        只有 `succeeded` / `failed` 的任务才有结果；任务不存在或尚未完成（`pending` / `claimed` / `expired`）
+        一律返回 404「任务结果不存在」，错误体同样是管理端包装体。
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: 任务结果存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskResultResponse'
+        '404':
+          description: 任务结果不存在（任务不存在或尚未完成）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 任务结果不存在
+                data: null
+        '503':
+          description: 平台暂不可用；管理端收到的是包装体错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 503
+                message: 任务队列不可用
+                data: null
 
 components:
   parameters:
@@ -237,6 +289,69 @@ components:
             预留：生成成功后自动入队判分任务时返回的判分任务编号。
             本轮不实现自动入队，该字段不会出现。
 
+    TaskResultView:
+      type: object
+      additionalProperties: false
+      required:
+        - task_id
+        - instance_id
+        - model_patch
+        - error
+        - steps
+        - tokens
+        - total_cost
+        - duration_seconds
+        - completed_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        instance_id:
+          type: string
+        model_patch:
+          type: string
+        error:
+          type: string
+          nullable: true
+        steps:
+          type: integer
+        tokens:
+          type: integer
+          format: int64
+        total_cost:
+          type: number
+        duration_seconds:
+          type: number
+        completed_at:
+          type: string
+          format: date-time
+
+    AdminTaskResultResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/TaskResultView'
+
+    AdminError:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        data:
+          type: object
+          nullable: true
+
     Error:
       type: object
       additionalProperties: false
@@ -276,7 +391,7 @@ components:
             detail: "任务不属于该 worker"
 
     LeaseLost:
-      description: 租约已失效（任务已被标记 expired 或已完成）；worker 应停止该任务并丢弃本次结果
+      description: 租约已失效：任务已不是 `claimed`（含 `pending` / `expired` / `succeeded` / `failed`），或仍是 `claimed` 但租约已到期；worker 应停止该任务并丢弃本次结果
       content:
         application/json:
           schema:
@@ -294,7 +409,7 @@ components:
             detail: "agent 配置不存在"
 
     ServiceUnavailable:
-      description: 平台暂不可用；worker 应按退避策略重试本轮请求（claim 或 heartbeat）
+      description: 平台暂不可用；worker 应按退避策略重试本轮请求（claim / heartbeat / complete）
       content:
         application/json:
           schema:

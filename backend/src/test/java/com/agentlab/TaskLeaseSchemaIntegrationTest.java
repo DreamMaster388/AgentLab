@@ -64,14 +64,12 @@ class TaskLeaseSchemaIntegrationTest {
     }
 
     @Test
-    @DisplayName("succeeded / failed 的行带归属列仍被拒绝")
+    @DisplayName("succeeded / failed 缺归属列被拒绝（V5 起保留归属，约束见 TaskResultSchemaIntegrationTest）")
     void finishedWithOwnershipIsRejected() {
         String taskId = pendingTask();
 
         assertCheckViolated(() -> jdbcTemplate.update(
-                "update task set status = 'succeeded', worker_id = 'w-fin', claimed_at = now(3), "
-                        + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
-                taskId));
+                "update task set status = 'succeeded' where task_id = ?", taskId));
     }
 
     // ---------- helpers ----------
