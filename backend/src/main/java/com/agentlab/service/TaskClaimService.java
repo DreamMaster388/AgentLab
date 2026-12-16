@@ -142,9 +142,14 @@ public class TaskClaimService {
      *
      * <p>可领取队列不定序、也不按 {@code worker_id} 回避，因此这里没有任何 FIFO 或
      * 「跳过自己上次那条」的判定；{@code attempt} 是这次领取与上一次领取的唯一区别。
+     * 状态按 {@code pending}、{@code expired} 逐个等值查询，不能合并成
+     * {@code status IN (...)}：后者会退化成全索引扫描并把不匹配的 executor 行也锁住。
      */
     private Map<String, Object> claimInTransaction(String workerId, List<String> executors) {
-        String taskId = taskMapper.selectClaimableIdForUpdate(executors);
+        String taskId = taskMapper.selectClaimableIdForUpdate(executors, "pending");
+        if (taskId == null) {
+            taskId = taskMapper.selectClaimableIdForUpdate(executors, "expired");
+        }
         if (taskId == null) {
             return null;
         }

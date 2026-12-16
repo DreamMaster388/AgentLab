@@ -21,6 +21,12 @@ public interface TaskMapper extends BaseMapper<Task> {
      * 对上一次领它的 worker 同样开放（不按 {@code worker_id} 回避）。<b>不定序</b>：取到哪条
      * 算哪条，没有 {@code ORDER BY}。
      *
+     * <p>状态作为等值条件传入、由调用方按状态分两次查询，而不是写
+     * {@code status IN ('pending', 'expired')}：后者在“队列里没有该 executor 的任务”的小表上会
+     * 退化成 {@code type=index} 全索引扫描，扫描到的不匹配行也会被锁住；其他 executor 的
+     * {@code FOR UPDATE SKIP LOCKED} 随之跳过这些行返回空结果。等值查询保持
+     * {@code ref} 范围扫描，只锁命中的行。
+     *
      * <p>{@code FOR UPDATE SKIP LOCKED} 是并发领取的核心：被别的事务锁住的行直接跳过，
      * 不排队等待，因此多个 worker 并发领取时各自拿到不同的行，一条任务最多分配一次。
      *
@@ -38,14 +44,15 @@ public interface TaskMapper extends BaseMapper<Task> {
             <script>
             SELECT task_id
               FROM task
-             WHERE status IN ('pending', 'expired')
+             WHERE status = #{status}
                AND executor IN
                <foreach collection="executors" item="executor" open="(" separator="," close=")">#{executor}</foreach>
              LIMIT 1
                FOR UPDATE SKIP LOCKED
             </script>
             """)
-    String selectClaimableIdForUpdate(@Param("executors") List<String> executors);
+    String selectClaimableIdForUpdate(@Param("executors") List<String> executors,
+                                      @Param("status") String status);
 
     /**
      * 把选中的任务置为已领、{@code attempt} 加一，并写入归属与租约。

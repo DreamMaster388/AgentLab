@@ -1,6 +1,8 @@
 package com.agentlab;
 
+import com.agentlab.mapper.TaskMapper;
 import com.agentlab.service.TaskLeaseSweeper;
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,9 @@ class TaskAttemptClaimIntegrationTest {
 
     @Autowired
     private TaskLeaseSweeper sweeper;
+
+    @Autowired
+    private SqlSessionFactory sqlSessionFactory;
 
     @BeforeEach
     void drainClaimableTasks() {
@@ -180,16 +185,28 @@ class TaskAttemptClaimIntegrationTest {
     }
 
     @Test
-    @DisplayName("领取语句的执行计划仍是覆盖索引扫描（Using index），SKIP LOCKED 才能跳过被锁行")
+    @DisplayName("领取语句按状态等值命中时走覆盖索引扫描，不会退化成全索引扫描")
     void claimQueryStillUsesCoveringIndex() {
-        List<Map<String, Object>> plan = jdbcTemplate.queryForList(
-                "explain select task_id from task "
-                        + "where status in ('pending', 'expired') and executor in ('swebench_generate') "
-                        + "limit 1 for update skip locked");
+        createTask("plan");
+        String statementId = TaskMapper.class.getName() + ".selectClaimableIdForUpdate";
+        for (String status : List.of("pending", "expired")) {
+            for (String executor : List.of("swebench_generate", "swebench_judge")) {
+                String sql = sqlSessionFactory.getConfiguration()
+                        .getMappedStatement(statementId)
+                        .getBoundSql(Map.of("executors", List.of(executor), "status", status))
+                        .getSql();
 
-        assertThat(plan).hasSize(1);
-        assertThat(String.valueOf(plan.get(0).get("key"))).isEqualTo("idx_task_queue");
-        assertThat(String.valueOf(plan.get(0).get("Extra"))).contains("Using index");
+                List<Map<String, Object>> plan = jdbcTemplate.queryForList(
+                        "explain " + sql, status, executor);
+
+                assertThat(plan).as("状态 %s，执行器 %s", status, executor).hasSize(1);
+                assertThat(plan).allSatisfy(row -> {
+                    assertThat(String.valueOf(row.get("key"))).isEqualTo("idx_task_queue");
+                    assertThat(String.valueOf(row.get("type"))).isNotEqualTo("index");
+                    assertThat(String.valueOf(row.get("Extra"))).contains("Using index");
+                });
+            }
+        }
     }
 
     // ---------- helpers ----------
