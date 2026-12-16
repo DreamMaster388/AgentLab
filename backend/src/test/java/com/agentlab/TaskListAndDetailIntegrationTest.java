@@ -80,7 +80,8 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> item = findItem(taskId);
 
         assertThat(item).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "status", "attempt", "created_at", "updated_at");
+        assertThat(item.get("attempt")).as("新建任务 attempt 为 0").isEqualTo(0);
         assertThat(item).doesNotContainKeys("payload", "agent_config_name", "lease_seconds");
     }
 
@@ -128,9 +129,10 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> detail = dataOfOk(get("/api/admin/tasks/" + taskId));
 
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(detail.get("payload")).isEqualTo(payload);
         assertThat(detail.get("status")).isEqualTo("pending");
+        assertThat(detail.get("attempt")).isEqualTo(0);
     }
 
     @Test

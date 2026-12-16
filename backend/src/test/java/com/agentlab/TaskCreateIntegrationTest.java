@@ -50,7 +50,8 @@ class TaskCreateIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         Map<String, Object> data = dataOf(response);
         assertThat(data).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+        assertThat(data.get("attempt")).as("新建任务 attempt 为 0").isEqualTo(0);
         assertThat(data.get("agent_config_id")).isEqualTo(configId);
         assertThat(data.get("status")).isEqualTo("pending");
         assertThat(data.get("executor")).isEqualTo("swebench_generate");

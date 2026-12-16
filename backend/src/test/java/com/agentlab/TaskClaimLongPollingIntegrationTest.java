@@ -38,7 +38,7 @@ class TaskClaimLongPollingIntegrationTest {
 
     @BeforeEach
     void drainPendingTasks() {
-        jdbcTemplate.update("delete from task where status = 'pending'");
+        jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
     }
 
     @Test

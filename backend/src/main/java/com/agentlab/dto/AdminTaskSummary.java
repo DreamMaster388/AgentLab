@@ -10,7 +10,8 @@ import java.time.LocalDateTime;
  * 任务列表项：任务管理视图去掉 {@code payload} 后的元数据。
  *
  * <p>不含 {@code agent_config_name}：列表不做配置 join；也不含 {@code lease_seconds}：
- * 租约是领取时的参数，不是任务固有属性。
+ * 租约是领取时的参数，不是任务固有属性。含 {@code attempt}：管理端看到 {@code exhausted}
+ * 时需要能解释「尝试了几次」。
  */
 @Data
 @Builder
@@ -24,6 +25,9 @@ public class AdminTaskSummary {
 
     private String status;
 
+    /** 领取计数，{@code pending} 为 0，每次领取加一。 */
+    private Integer attempt;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
@@ -34,6 +38,7 @@ public class AdminTaskSummary {
                 .agentConfigId(entity.getAgentConfigId())
                 .executor(entity.getExecutor())
                 .status(entity.getStatus())
+                .attempt(entity.getAttempt())
                 .createdAt(entity.getCreatedAt())
                 .updatedAt(entity.getUpdatedAt())
                 .build();

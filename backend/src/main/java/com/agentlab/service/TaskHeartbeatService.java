@@ -5,6 +5,7 @@ import com.agentlab.common.LeaseLostException;
 import com.agentlab.common.NotFoundException;
 import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.config.ClaimProperties;
+import com.agentlab.entity.Task;
 import com.agentlab.entity.TaskLeaseState;
 import com.agentlab.mapper.TaskMapper;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,9 @@ import java.sql.SQLException;
  *
  * <p>时间全部取自数据库时钟：{@code lease_expired} 由 SQL 比较得出，续租用 {@code NOW(3)}，
  * 应用与数据库时钟不一致时不会得出两个结论。
+ *
+ * <p>{@code attempt} 与 {@code worker_id} 一起构成「这次执行是否仍然是任务的主人」的判据：
+ * 只有当前 {@code attempt} 的合法持有者能续租，已失效的 {@code attempt} 永远 410。
  */
 @Slf4j
 @Service
@@ -42,17 +46,21 @@ public class TaskHeartbeatService {
     private final ClaimProperties claimProperties;
 
     /**
-     * 一次心跳的结果。过期判定要在事务提交后才抛出，所以判定结果先从事务里带出来：
-     * 在事务内抛异常会把「顺手标成 expired」一起回滚掉。
+     * 一次心跳的结果。拒绝类判定要在事务提交后才抛出，所以判定结果先从事务里带出来：
+     * 在事务内抛异常会把「顺手翻成 expired / exhausted」一起回滚掉。
      */
-    private record Outcome(int leaseSeconds, boolean leaseLost) {
+    private record Outcome(int leaseSeconds, boolean leaseLost, boolean attemptConflict) {
 
         static Outcome renewed(int leaseSeconds) {
-            return new Outcome(leaseSeconds, false);
+            return new Outcome(leaseSeconds, false, false);
         }
 
         static Outcome lost() {
-            return new Outcome(0, true);
+            return new Outcome(0, true, false);
+        }
+
+        static Outcome attemptConflictOutcome() {
+            return new Outcome(0, false, true);
         }
     }
 
@@ -63,25 +71,28 @@ public class TaskHeartbeatService {
      * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
      * 心跳线程据此退避重试而不是当成致命错误。其它异常保持原样上抛。
      */
-    public int renew(String taskId, String workerId) {
-        Outcome outcome = runWithDeadlockRetry(taskId, workerId);
+    public int renew(String taskId, String workerId, int attempt) {
+        Outcome outcome = runWithDeadlockRetry(taskId, workerId, attempt);
         if (outcome.leaseLost()) {
             throw new LeaseLostException("任务租约已失效");
+        }
+        if (outcome.attemptConflict()) {
+            throw new ConflictException("执行编号冲突");
         }
         return outcome.leaseSeconds();
     }
 
-    private Outcome runWithDeadlockRetry(String taskId, String workerId) {
-        for (int attempt = 1; ; attempt++) {
+    private Outcome runWithDeadlockRetry(String taskId, String workerId, int attempt) {
+        for (int tried = 1; ; tried++) {
             try {
-                return transactionTemplate.execute(status -> renewInTransaction(taskId, workerId));
+                return transactionTemplate.execute(status -> renewInTransaction(taskId, workerId, attempt));
             } catch (DataAccessException | TransactionException ex) {
                 if (isDeadlock(ex)) {
-                    if (attempt >= MAX_DEADLOCK_RETRIES) {
-                        log.warn("任务 {} 续租连续 {} 次遇到死锁，放弃本次尝试", taskId, attempt);
+                    if (tried >= MAX_DEADLOCK_RETRIES) {
+                        log.warn("任务 {} 续租连续 {} 次遇到死锁，放弃本次尝试", taskId, tried);
                         throw new ServiceUnavailableException("任务队列不可用");
                     }
-                    log.debug("任务 {} 续租遇到死锁，第 {} 次重试", taskId, attempt);
+                    log.debug("任务 {} 续租遇到死锁，第 {} 次重试", taskId, tried);
                     continue;
                 }
                 log.warn("任务 {} 续租时数据库不可用: {}", taskId, ex.getMessage());
@@ -91,14 +102,18 @@ public class TaskHeartbeatService {
     }
 
     /**
-     * 判定顺序固定为「过期优先于归属」：不是 {@code claimed} 的状态一律 410（不看
-     * {@code worker_id}），仍是 {@code claimed} 但租约已到期同样 410 并顺手把行刷成
-     * {@code expired}，只有「仍是 claimed、未过期、归属不符」才是 409。
+     * 判定顺序固定为「过期优先于归属，{@code attempt} 优先于归属」：行不存在 404；
+     * 不是 {@code claimed}（{@code pending} / {@code expired} / {@code succeeded} / {@code failed} /
+     * {@code exhausted}）一律 410，不看 {@code worker_id} 与 {@code attempt}；仍是 {@code claimed}
+     * 但租约已到期一律 410，并按 {@code attempt} 顺手把行刷成 {@code expired} 或 {@code exhausted}；
+     * 请求 {@code attempt} 小于当前 → 410（旧执行，租约已让给新的一次领取）；大于当前 → 409
+     * 「执行编号冲突」；{@code attempt} 相等而 {@code worker_id} 不一致 → 409「任务不属于该 worker」。
      *
-     * <p>410 的意思是「这个任务已经不属于任何 worker，请停止并丢弃结果」；对已过期的任务
-     * 回答 409 会让崩溃后重连的 worker 误以为自己还有机会。
+     * <p>410 的意思是「这个任务已经不属于这次执行，请停止并丢弃结果」；对已过期的任务回答 409
+     * 会让崩溃后重连的 worker 误以为自己还有机会。请求 {@code attempt} 小于当前同样是 410 而不是
+     * 409：新的一次尝试早已被授予，旧执行必须丢弃结果，不该再有机会。
      */
-    private Outcome renewInTransaction(String taskId, String workerId) {
+    private Outcome renewInTransaction(String taskId, String workerId, int attempt) {
         TaskLeaseState state = taskMapper.selectLeaseStateForUpdate(taskId);
         if (state == null) {
             throw new NotFoundException("任务不存在");
@@ -108,15 +123,21 @@ public class TaskHeartbeatService {
         }
         if (Boolean.TRUE.equals(state.getLeaseExpired())) {
             // 被动判定与后台扫描写的是同一个状态，这里顺手刷掉可以少等一个扫描周期
-            taskMapper.markExpired(taskId);
+            taskMapper.markExpired(taskId, Task.MAX_ATTEMPTS);
             return Outcome.lost();
+        }
+        if (attempt < state.getAttempt()) {
+            return Outcome.lost();
+        }
+        if (attempt > state.getAttempt()) {
+            return Outcome.attemptConflictOutcome();
         }
         if (!workerId.equals(state.getWorkerId())) {
             throw new ConflictException("任务不属于该 worker");
         }
 
         int leaseSeconds = claimProperties.getLeaseSeconds();
-        int affected = taskMapper.renewLease(taskId, workerId, leaseSeconds);
+        int affected = taskMapper.renewLease(taskId, workerId, attempt, leaseSeconds);
         if (affected != 1) {
             // 行已被本事务锁住却没能更新，属于不应发生的情况；按失效处理比返回一个
             // 没有真正续上的「成功」安全

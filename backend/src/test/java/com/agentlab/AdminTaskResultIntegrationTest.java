@@ -109,8 +109,10 @@ class AdminTaskResultIntegrationTest {
         String claimedId = claimedTask("worker-admin-cl", "admin__case-4");
         String expiredId = claimedTask("worker-admin-ex", "admin__case-5");
         jdbcTemplate.update("update task set status = 'expired' where task_id = ?", expiredId);
+        String exhaustedId = claimedTask("worker-admin-exh", "admin__case-9");
+        jdbcTemplate.update("update task set status = 'exhausted', attempt = 3 where task_id = ?", exhaustedId);
 
-        for (String taskId : new String[]{pendingId, claimedId, expiredId}) {
+        for (String taskId : new String[]{pendingId, claimedId, expiredId, exhaustedId}) {
             ResponseEntity<Map> response = restTemplate.getForEntity(
                     "/api/admin/tasks/" + taskId + "/result", Map.class);
 
@@ -145,14 +147,14 @@ class AdminTaskResultIntegrationTest {
 
         Map<String, Object> detail = dataOf(restTemplate.getForEntity("/api/admin/tasks/" + taskId, Map.class));
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
 
         ResponseEntity<Map> list = restTemplate.getForEntity(
                 "/api/admin/tasks?page=1&size=5", Map.class);
         Map<String, Object> page = (Map<String, Object>) list.getBody().get("data");
         Map<String, Object> first = ((List<Map<String, Object>>) page.get("items")).get(0);
         assertThat(first).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "status", "attempt", "created_at", "updated_at");
     }
 
     // ---------- helpers ----------
@@ -172,6 +174,7 @@ class AdminTaskResultIntegrationTest {
     private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", status);
         body.put("result", result);
         return body;
@@ -219,9 +222,9 @@ class AdminTaskResultIntegrationTest {
     private String claimedTask(String workerId, String instanceId) {
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval 60 second))",
                 taskId, newConfig(), "{\"instance_id\":\"" + instanceId + "\"}", workerId);
         return taskId;

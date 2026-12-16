@@ -148,6 +148,7 @@ class TaskCompleteResultValidatorIntegrationTest {
     private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", status);
         body.put("result", result);
         return body;
@@ -161,9 +162,9 @@ class TaskCompleteResultValidatorIntegrationTest {
 
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, ?, ?, 'claimed', ?, now(3), date_add(now(3), interval 60 second))",
+                        + "values (?, ?, ?, ?, 'claimed', 1, ?, now(3), date_add(now(3), interval 60 second))",
                 taskId, configId, executor, "{\"instance_id\":\"" + instanceId + "\"}", workerId);
         return taskId;
     }

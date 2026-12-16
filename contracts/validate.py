@@ -86,10 +86,10 @@ def main() -> int:
 
     # 结果体是自由 JSON 对象：任意键、空对象都放行（内容由执行器的结果校验器决定）
     ok &= _accept("task-result.schema.json",
-                  {"worker_id": "w", "status": "ok", "result": {}},
+                  {"worker_id": "w", "attempt": 2, "status": "ok", "result": {}},
                   "结果体为空对象")
     ok &= _accept("task-result.schema.json",
-                  {"worker_id": "w", "status": "ok", "result": {"unknown_metric": 12.5, "nested": {"k": [1]}}},
+                  {"worker_id": "w", "attempt": 2, "status": "ok", "result": {"unknown_metric": 12.5, "nested": {"k": [1]}}},
                   "结果体带未知键与嵌套")
 
     ok &= _accept("capability.schema.json",
@@ -105,6 +105,10 @@ def main() -> int:
         (lambda d: d.update(result=None), "result 为 null"),
         (lambda d: d.update(status="done"), "status 非法"),
         (lambda d: d.pop("worker_id"), "缺 worker_id"),
+        (lambda d: d.pop("attempt"), "缺 attempt"),
+        (lambda d: d.update(attempt=0), "attempt 为 0"),
+        (lambda d: d.update(attempt="1"), "attempt 是字符串"),
+        (lambda d: d.update(attempt=1.5), "attempt 是小数"),
         (lambda d: d.update(instance_id="astropy__astropy-12907"), "顶层出现旧的执行器字段"),
         (lambda d: d.update(model_patch="diff"), "顶层出现旧的 model_patch"),
     ):
@@ -113,9 +117,9 @@ def main() -> int:
         ok &= _reject("task-result.schema.json", doc, label)
 
     ok &= _reject("task-result.schema.json",
-                  {"worker_id": "", "status": "ok", "result": {}}, "worker_id 为空串")
+                  {"worker_id": "", "attempt": 1, "status": "ok", "result": {}}, "worker_id 为空串")
     ok &= _reject("task-result.schema.json",
-                  {"worker_id": "x" * 129, "status": "ok", "result": {}}, "worker_id 超长")
+                  {"worker_id": "x" * 129, "attempt": 1, "status": "ok", "result": {}}, "worker_id 超长")
 
     for mutate, label in (
         (lambda d: d.update(wait_seconds=120), "wait_seconds 超上限"),
@@ -130,6 +134,8 @@ def main() -> int:
         (lambda d: d["payload"].update(patch="diff --git ..."), "payload 含 gold patch"),
         (lambda d: d["payload"].pop("test_files"), "payload 缺 test_files"),
         (lambda d: d.pop("lease_seconds"), "envelope 缺 lease_seconds"),
+        (lambda d: d.pop("attempt"), "envelope 缺 attempt"),
+        (lambda d: d.update(attempt=0), "envelope 的 attempt 为 0"),
     ):
         doc = json.loads(json.dumps(envelope))
         mutate(doc)

@@ -19,12 +19,24 @@ info:
     ## 任务生命周期
 
     ```
-    pending --claim--> claimed --heartbeat--> (续租) --complete--> succeeded | failed
-                          |
-                          +-- 租约到期 --> expired（后续 heartbeat / complete 返回 410）
+    pending --claim(attempt=1)--> claimed --heartbeat--> (续租) --complete--> succeeded | failed
+                                      |
+                                      |-- 租约到期且 attempt < 3 --> expired --claim(attempt+1)--> claimed
+                                      |
+                                      +-- 租约到期且 attempt = 3 --> exhausted（终态）
     ```
 
-    一个任务在租约内只会被一个 worker 领取；租约到期后本轮**不自动重投**，由平台侧决定是否重新入队。
+    一个任务在租约内只会被一次执行（一个 `attempt`）持有。任务每次被领取都把 `attempt` 加一，
+    上限 3：`pending` 行为 0，首次领取为 1。租约到期时若 `attempt < 3` 落 `expired` 并**立即**
+    回到可领取队列（任何 worker 都能重领，包括上一次领它的那个）；`attempt = 3` 的到期直接落
+    终态 `exhausted`。
+
+    `attempt` 是「这次执行是否仍是任务主人」的唯一凭据：只有当前 `attempt` 的合法持有者
+    （`worker_id` 也一致）能续租与首次提交；`attempt` 小于当前的请求一律 410（旧执行，结果必须
+    丢弃），大于当前一律 409「执行编号冲突」。失效的 `attempt` 永远不复活。
+
+    `succeeded` / `failed` 只由 complete 写入（`failed` 不复用于「尝试耗尽」）；`exhausted`
+    只由到期回收写入。三者与 `expired` 都是终态，`exhausted` 本轮不提供重置回 `pending` 的入口。
 
 servers:
   - url: http://127.0.0.1:8080
@@ -87,7 +99,15 @@ paths:
 
         worker 默认每 10s 调用一次；租约到期后调用将返回 410。心跳失败**不应中断**正在执行的任务，worker 只需停止续租并记录。
 
-        每次成功续租把租约到期时刻重置为「此刻 + 租约时长」，续租次数与总时长都不设上限。判定顺序为「过期优先于归属」：状态不是 `claimed`（已 `expired` / `succeeded` / `failed`）的任务、以及仍 `claimed` 但租约已到期的任务，无论谁调用都返回 410；只有仍是 `claimed`、未过期、`worker_id` 不一致才返回 409。
+        每次成功续租把租约到期时刻重置为「此刻 + 租约时长」，续租次数与总时长都不设上限。判定顺序为「过期优先于归属，`attempt` 优先于归属」：
+
+        1. 任务不存在 404；
+        2. 状态不是 `claimed`（`pending` / `expired` / `succeeded` / `failed` / `exhausted`）一律 410，不看 `worker_id` 与 `attempt`；
+        3. 仍是 `claimed` 但租约已到期一律 410，并按 `attempt` 惰性刷成 `expired` 或 `exhausted`；
+        4. 请求 `attempt` 小于当前 → 410（旧执行，租约已让给新的一次领取）；
+        5. 请求 `attempt` 大于当前 → 409「执行编号冲突」；
+        6. `attempt` 相等而 `worker_id` 不一致 → 409「任务不属于该 worker」；
+        7. 其余 200 续租。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -100,6 +120,7 @@ paths:
               default:
                 value:
                   worker_id: myhost-4242
+                  attempt: 1
       responses:
         '200':
           description: 续租成功
@@ -112,7 +133,18 @@ paths:
         '404':
           $ref: '#/components/responses/TaskNotFound'
         '409':
-          $ref: '#/components/responses/TaskNotOwned'
+          description: '任务仍是 `claimed` 且未过期，但 `attempt` 大于当前（「执行编号冲突」），或 `attempt` 等于当前而 `worker_id` 不一致（「任务不属于该 worker」）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                attemptConflict:
+                  value:
+                    detail: "执行编号冲突"
+                notOwned:
+                  value:
+                    detail: "任务不属于该 worker"
         '410':
           $ref: '#/components/responses/LeaseLost'
         '503':
@@ -126,12 +158,12 @@ paths:
       description: |
         任务执行结束后回传结果。执行失败同样走本端点（`status: "error"`），以便平台留痕而不是依赖泄漏的租约。
 
-        请求体顶层只有 `worker_id`、`status`、`result` 三个协议键，执行器产出的全部字段收在 `result` 子对象里；平台不列举、不校验、不裁剪 `result` 中的键，落库与回显都是原文。`status` 只有这一处来源：`ok` 落 `succeeded`、`error` 落 `failed`。
+        请求体顶层只有 `worker_id`、`attempt`、`status`、`result` 四个协议键，执行器产出的全部字段收在 `result` 子对象里；平台不列举、不校验、不裁剪 `result` 中的键，落库与回显都是原文。`status` 只有这一处来源：`ok` 落 `succeeded`、`error` 落 `failed`。
 
-        - 重复提交已完成的任务返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
-        - 请求体中的 `worker_id` 必须与领取任务时一致。
+        - 请求体中的 `worker_id` 与 `attempt` 必须与领取任务时一致。
+        - 重复提交已完成的任务、且 `attempt` 等于当前、`worker_id` 一致时返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
         - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器，本轮只有 `swebench_generate`，它只要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个。
-        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（含 `pending`）410 → 仍 `claimed` 但租约已到期 410（并惰性标成 `expired`）→ 归属不符 409 → 已完成且同 worker 200（不修改库）→ 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态并插入结果行。
+        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态并插入结果行。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -157,13 +189,18 @@ paths:
         '404':
           $ref: '#/components/responses/TaskNotFound'
         '409':
-          description: 任务仍是 `claimed` 且未过期，但 `worker_id` 与领取者不一致。
+          description: '任务仍是 `claimed` 且未过期，但 `attempt` 大于当前（「执行编号冲突」），或 `attempt` 等于当前而 `worker_id` 与领取者不一致（「任务不属于该 worker」）。'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-              example:
-                detail: "任务不属于该 worker"
+              examples:
+                attemptConflict:
+                  value:
+                    detail: "执行编号冲突"
+                notOwned:
+                  value:
+                    detail: "任务不属于该 worker"
         '410':
           $ref: '#/components/responses/LeaseLost'
         '500':
@@ -263,13 +300,17 @@ components:
     HeartbeatRequest:
       type: object
       additionalProperties: false
-      required: [worker_id]
+      required: [worker_id, attempt]
       properties:
         worker_id:
           type: string
           minLength: 1
           maxLength: 128
           description: worker 身份，必须与领取该任务时一致。
+        attempt:
+          type: integer
+          minimum: 1
+          description: 本次执行拿到的尝试编号，来自任务信封的 `attempt`，必须原样回传。与库里的当前 `attempt` 不等时：请求值更小（旧执行）按 410 拒绝，更大按 409「执行编号冲突」拒绝。
 
     HeartbeatResponse:
       type: object
@@ -354,7 +395,7 @@ components:
 
   responses:
     BadRequest:
-      description: '请求体不符合 schema（顶层多键或缺键、result 不是 JSON 对象），或结果体被该执行器的结果校验器拒绝'
+      description: '请求体不符合 schema（顶层多键或缺键、`attempt` 缺失或非整数或小于 1、`result` 不是 JSON 对象），或结果体被该执行器的结果校验器拒绝'
       content:
         application/json:
           schema:
@@ -381,7 +422,7 @@ components:
             detail: "任务不属于该 worker"
 
     LeaseLost:
-      description: 租约已失效：任务已不是 `claimed`（含 `pending` / `expired` / `succeeded` / `failed`），或仍是 `claimed` 但租约已到期；worker 应停止该任务并丢弃本次结果
+      description: 租约已失效或这次执行已过期：任务已不是 `claimed`（含 `pending` / `expired` / `exhausted`，以及 `succeeded` / `failed` 但 `attempt` 或 `worker_id` 不符）、仍是 `claimed` 但租约已到期、或请求的 `attempt` 小于当前（旧执行）；worker 应停止该任务并丢弃本次结果
       content:
         application/json:
           schema:

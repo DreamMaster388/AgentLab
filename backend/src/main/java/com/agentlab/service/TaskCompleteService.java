@@ -36,6 +36,9 @@ import java.util.Map;
  * 应用与数据库时钟不一致时不会得出两个结论。
  *
  * <p>平台不解释结果体的内容：{@code result} 原样入库。
+ *
+ * <p>{@code attempt} 是「这次提交属于哪一次领取」的唯一凭据：只有当前 {@code attempt} 的
+ * 合法持有者能首次提交，已失效的 {@code attempt} 永远 410。
  */
 @Slf4j
 @Service
@@ -57,10 +60,10 @@ public class TaskCompleteService {
 
     /**
      * 一次提交的判定结果。拒绝类判定要在事务提交后才抛出，所以结果先从事务里带出来：
-     * 在事务内抛异常会把「顺手标成 expired」一起回滚掉。
+     * 在事务内抛异常会把「顺手翻成 expired / exhausted」一起回滚掉。
      */
     private enum Outcome {
-        CREATED, DUPLICATE, NOT_FOUND, LEASE_LOST, NOT_OWNED
+        CREATED, DUPLICATE, NOT_FOUND, LEASE_LOST, NOT_OWNED, ATTEMPT_CONFLICT
     }
 
     /**
@@ -76,6 +79,7 @@ public class TaskCompleteService {
             case NOT_FOUND -> throw new NotFoundException("任务不存在");
             case LEASE_LOST -> throw new LeaseLostException("任务租约已失效");
             case NOT_OWNED -> throw new ConflictException("任务不属于该 worker");
+            case ATTEMPT_CONFLICT -> throw new ConflictException("执行编号冲突");
             default -> {
                 // CREATED 与 DUPLICATE 都是 200：重复提交不覆盖第一次结果
             }
@@ -102,10 +106,13 @@ public class TaskCompleteService {
     }
 
     /**
-     * 判定顺序固定：行不存在 → 不是 {@code claimed}（含 {@code pending} / {@code expired} /
-     * {@code succeeded} / {@code failed}）→ 仍 {@code claimed} 但已过期（顺手刷成
-     * {@code expired}）→ 已完成且同 worker 幂等（短路，不比对请求体、不改库）→ 归属不符 →
-     * 按 {@code task.executor} 分派的结果校验器（不过抛 400，整个事务回滚）→ 首次提交落库。
+     * 判定顺序固定：行不存在 → 不是 {@code claimed}（{@code pending} / {@code expired} /
+     * {@code exhausted} 一律 410；{@code succeeded} / {@code failed} 只在 {@code attempt} 等于
+     * 当前且 {@code worker_id} 一致时 200 幂等，其余 410）→ 仍 {@code claimed} 但已过期
+     * （顺手按 {@code attempt} 翻成 {@code expired} 或 {@code exhausted}）→ 请求 {@code attempt}
+     * 小于当前 410（旧执行的结果必须丢弃）→ 大于当前 409「执行编号冲突」→ {@code attempt} 相等
+     * 而 {@code worker_id} 不符 409「任务不属于该 worker」→ 按 {@code task.executor} 分派的结果
+     * 校验器（不过抛 400，整个事务回滚）→ 首次提交落库。
      */
     private Outcome completeInTransaction(String taskId, CompleteRequestValidator.CompleteRequest request) {
         TaskCompleteState state = taskMapper.selectCompleteStateForUpdate(taskId);
@@ -115,8 +122,10 @@ public class TaskCompleteService {
         if (!"claimed".equals(state.getStatus())) {
             return switch (state.getStatus()) {
                 case "succeeded", "failed" -> {
-                    if (request.workerId().equals(state.getWorkerId())) {
-                        // 幂等：只依赖状态与 worker_id，不比对请求体内容
+                    // 幂等只在 attempt 与 worker_id 都还属于这一次执行时成立：上一次尝试的
+                    // worker 重发不能被当成幂等成功
+                    if (request.attempt() == state.getAttempt()
+                            && request.workerId().equals(state.getWorkerId())) {
                         yield Outcome.DUPLICATE;
                     }
                     yield Outcome.LEASE_LOST;
@@ -126,8 +135,14 @@ public class TaskCompleteService {
         }
         if (Boolean.TRUE.equals(state.getLeaseExpired())) {
             // 被动判定与后台扫描写的是同一个状态，这里顺手刷掉可以少等一个扫描周期
-            taskMapper.markExpired(taskId);
+            taskMapper.markExpired(taskId, Task.MAX_ATTEMPTS);
             return Outcome.LEASE_LOST;
+        }
+        if (request.attempt() < state.getAttempt()) {
+            return Outcome.LEASE_LOST;
+        }
+        if (request.attempt() > state.getAttempt()) {
+            return Outcome.ATTEMPT_CONFLICT;
         }
         if (!request.workerId().equals(state.getWorkerId())) {
             return Outcome.NOT_OWNED;
@@ -137,7 +152,7 @@ public class TaskCompleteService {
         resultValidatorRegistry.validate(toTask(taskId, state), request.result());
 
         String finalStatus = "ok".equals(request.status()) ? "succeeded" : "failed";
-        int affected = taskMapper.markFinished(taskId, request.workerId(), finalStatus);
+        int affected = taskMapper.markFinished(taskId, request.workerId(), request.attempt(), finalStatus);
         if (affected != 1) {
             // 行已被本事务锁住却没能更新，属于不应发生的情况；按失效处理比返回静默的成功安全
             log.warn("任务 {} 锁住后未能置为终态，影响行数 {}", taskId, affected);

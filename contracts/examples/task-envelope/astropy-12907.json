@@ -20,5 +20,6 @@
       "astropy/modeling/tests/test_separable.py::test_arith_oper"
     ]
   },
+  "attempt": 1,
   "lease_seconds": 60
 }

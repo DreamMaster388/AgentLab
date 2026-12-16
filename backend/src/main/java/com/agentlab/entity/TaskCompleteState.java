@@ -6,8 +6,9 @@ import lombok.Data;
  * 完成判定所需的快照，由一条 {@code SELECT ... FOR UPDATE} 读出。
  *
  * <p>{@code leaseExpired} 由数据库时钟比较得出（{@code lease_expires_at <= NOW(3)}）；
- * {@code executor} 用来挑选结果校验器，{@code payload} 原样带出给校验器读，不在 SQL 里
- * 预先掏出某一个键——那是校验器自己的事。
+ * {@code attempt} 与请求里的 {@code attempt} 一起决定这次提交属于哪一次领取；{@code executor}
+ * 用来挑选结果校验器，{@code payload} 原样带出给校验器读，不在 SQL 里预先掏出某一个键——
+ * 那是校验器自己的事。
  */
 @Data
 public class TaskCompleteState {
@@ -15,6 +16,9 @@ public class TaskCompleteState {
     private String status;
 
     private String workerId;
+
+    /** 库里当前的尝试编号：幂等 200 与过期回收都要读它。 */
+    private Integer attempt;
 
     private String executor;
 

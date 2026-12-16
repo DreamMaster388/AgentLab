@@ -17,12 +17,16 @@ import java.util.Map;
  * {@code SwebenchPayloadValidator} 严格校验，因此这里不再校验，
  * 只负责 JSON 列与 Map 之间的转换（表上需开启 {@code autoResultMap}）。
  *
- * <p>本轮不落 {@code worker_id} / {@code lease_seconds} / 结果字段：
- * 那些属于 claim/complete 轮，届时另加迁移。
+ * <p>{@code attempt} 是「这条任务已经被领取了几次」的计数器：创建时 0，每次 claim 加一，
+ * 上界硬编码为 {@link #MAX_ATTEMPTS}（与 V7 的 CHECK 一致，不做配置项：做成配置项就会
+ * 在上线后被调低，造出「已超限但仍在可领取队列」的遗留行）。
  */
 @Data
 @TableName(value = "task", autoResultMap = true)
 public class Task {
+
+    /** 尝试次数上限。硬编码，与数据库 CHECK 里的上界一致。 */
+    public static final int MAX_ATTEMPTS = 3;
 
     /** 平台生成的带连字符 UUID，与 {@code CHAR(36)} 列和契约示例一致。 */
     @TableId(type = IdType.INPUT)
@@ -36,6 +40,9 @@ public class Task {
     private Map<String, Object> payload;
 
     private String status;
+
+    /** 领取计数：{@code pending} 为 0，每次领取加一；同时是同一任务不同执行的唯一凭据。 */
+    private Integer attempt;
 
     private LocalDateTime createdAt;
 

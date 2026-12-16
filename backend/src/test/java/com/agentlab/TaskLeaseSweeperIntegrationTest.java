@@ -81,6 +81,35 @@ class TaskLeaseSweeperIntegrationTest {
     }
 
     @Test
+    @DisplayName("attempt = 3 的过期行被扫描器直接刷成 exhausted（不是 expired、不是 failed）")
+    void sweepExhaustsThirdAttempt() {
+        String exhausted = claimedTask("worker-third", -10, 3);
+        String second = claimedTask("worker-second", -10, 2);
+        Map<String, Object> before = rowOf(exhausted);
+
+        taskLeaseSweeper.sweepOnce();
+
+        Map<String, Object> after = rowOf(exhausted);
+        assertThat(after.get("status")).isEqualTo("exhausted");
+        assertThat(after.get("attempt")).isEqualTo(3);
+        assertThat(after.get("worker_id")).isEqualTo("worker-third");
+        assertThat(after.get("claimed_at")).isEqualTo(before.get("claimed_at"));
+        assertThat(rowOf(second).get("status")).as("attempt 2 仍落 expired，可再领一次").isEqualTo("expired");
+    }
+
+    @Test
+    @DisplayName("二次扫描幂等：exhausted 行不会被再次改动")
+    void sweepIsIdempotentOnExhausted() {
+        String exhausted = claimedTask("worker-idem-exhaust", -10, 3);
+
+        taskLeaseSweeper.sweepOnce();
+        Map<String, Object> afterFirst = rowOf(exhausted);
+        taskLeaseSweeper.sweepOnce();
+
+        assertThat(rowOf(exhausted)).isEqualTo(afterFirst);
+    }
+
+    @Test
     @DisplayName("不依赖任何心跳请求：无人续租的过期任务也会被扫描器翻成 expired")
     void sweepDoesNotNeedAnyHeartbeat() {
         String overdue = claimedTask("worker-silent", -10);
@@ -94,18 +123,23 @@ class TaskLeaseSweeperIntegrationTest {
 
     private Map<String, Object> rowOf(String taskId) {
         return jdbcTemplate.queryForMap(
-                "select status, worker_id, claimed_at, lease_expires_at from task where task_id = ?", taskId);
+                "select status, attempt, worker_id, claimed_at, lease_expires_at from task where task_id = ?",
+                taskId);
     }
 
     private String claimedTask(String workerId, int leaseOffsetSeconds) {
+        return claimedTask(workerId, leaseOffsetSeconds, 1);
+    }
+
+    private String claimedTask(String workerId, int leaseOffsetSeconds, int attempt) {
         String configId = config();
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, configId, workerId, leaseOffsetSeconds);
+                taskId, configId, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }
 

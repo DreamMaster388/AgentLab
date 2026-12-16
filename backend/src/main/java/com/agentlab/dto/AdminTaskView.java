@@ -27,6 +27,9 @@ public class AdminTaskView {
 
     private String status;
 
+    /** 领取计数，{@code pending} 为 0，每次领取加一。 */
+    private Integer attempt;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
@@ -38,6 +41,7 @@ public class AdminTaskView {
                 .executor(entity.getExecutor())
                 .payload(entity.getPayload())
                 .status(entity.getStatus())
+                .attempt(entity.getAttempt())
                 .createdAt(entity.getCreatedAt())
                 .updatedAt(entity.getUpdatedAt())
                 .build();

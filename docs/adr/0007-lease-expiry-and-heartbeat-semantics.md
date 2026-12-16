@@ -1,6 +1,6 @@
 # 0007 过期回收双路径、expired 保留归属、过期优先于归属
 
-- 状态：已接受（2026-12-15）
+- 状态：已接受（2026-12-15）；「`expired` 是终态、不自动重投」已被 ADR 0010 取代（`attempt < 3` 的到期落 `expired` 并立即回到可领取队列，`attempt = 3` 落 `exhausted`），其余条款继续有效
 
 `POST /api/tasks/{task_id}/heartbeat` 与租约到期的语义一次定死四条。
 

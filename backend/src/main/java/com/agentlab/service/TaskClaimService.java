@@ -23,9 +23,10 @@ import java.util.concurrent.TimeUnit;
 /**
  * 任务的领取与长轮询。
  *
- * <p>一次领取 = 一个短事务：锁住最老的一条可领任务、把它置为已领、提交。锁只覆盖这两句，
- * 提交后才构造响应，因此持有行锁的时间与网络往返无关。并发领取靠
- * {@code FOR UPDATE SKIP LOCKED} 跳过对方锁住的行，一条任务最多分配一次。
+ * <p>一次领取 = 一个短事务：锁住一条可领任务（{@code pending} 或 {@code expired}）、把它置为
+ * 已领、{@code attempt} 加一、提交。锁只覆盖这两句，提交后才构造响应，因此持有行锁的时间与
+ * 网络往返无关。并发领取靠 {@code FOR UPDATE SKIP LOCKED} 跳过对方锁住的行，一条任务最多
+ * 分配一次。可领取队列<b>不定序</b>：取到哪条算哪条。
  *
  * <p>长轮询在请求线程内循环：先立即试一次，无任务则等待固定周期再试，直到
  * {@code wait_seconds} 用尽。等待期间不持有数据库连接、不持有行锁，因此挂起多个请求
@@ -44,11 +45,12 @@ public class TaskClaimService {
      */
     static final Duration SCAN_INTERVAL = Duration.ofSeconds(5);
 
-    /** 任务信封的五个键，顺序即响应体字段顺序。 */
+    /** 任务信封的六个键，顺序即响应体字段顺序。 */
     private static final String KEY_TASK_ID = "task_id";
     private static final String KEY_AGENT_CONFIG_ID = "agent_config_id";
     private static final String KEY_EXECUTOR = "executor";
     private static final String KEY_PAYLOAD = "payload";
+    private static final String KEY_ATTEMPT = "attempt";
     private static final String KEY_LEASE_SECONDS = "lease_seconds";
 
     /**
@@ -134,6 +136,13 @@ public class TaskClaimService {
         return false;
     }
 
+    /**
+     * 一次领取的事务：选一条可领任务（{@code pending} 或 {@code expired}）→ 置为 {@code claimed}、
+     * {@code attempt} 加一、写入归属与租约 → 用加一之后的 {@code attempt} 构造信封。
+     *
+     * <p>可领取队列不定序、也不按 {@code worker_id} 回避，因此这里没有任何 FIFO 或
+     * 「跳过自己上次那条」的判定；{@code attempt} 是这次领取与上一次领取的唯一区别。
+     */
     private Map<String, Object> claimInTransaction(String workerId, List<String> executors) {
         String taskId = taskMapper.selectClaimableIdForUpdate(executors);
         if (taskId == null) {
@@ -149,7 +158,8 @@ public class TaskClaimService {
             return null;
         }
 
-        int affected = taskMapper.markClaimed(taskId, workerId, claimProperties.getLeaseSeconds());
+        int affected = taskMapper.markClaimed(
+                taskId, workerId, claimProperties.getLeaseSeconds(), Task.MAX_ATTEMPTS);
         if (affected != 1) {
             // 行刚被本事务锁住却没能更新，说明状态在锁外被改过，属于不应发生的情况；
             // 返回 null 让请求重试比返回一条归属可疑的信封安全
@@ -157,19 +167,23 @@ public class TaskClaimService {
             return null;
         }
 
-        return envelopeOf(candidate, claimProperties.getLeaseSeconds());
+        // 授予的 attempt 就是加一之后的那个值：一次成功领取对应唯一的一个 attempt
+        return envelopeOf(candidate, candidate.getAttempt() + 1, claimProperties.getLeaseSeconds());
     }
 
     /**
      * 构造任务信封：手建有序 Map 而不是 DTO，理由与 worker 视图一致——
-     * 字段集由契约定死（五个键、不许额外字段），显式列出比靠命名策略转换更不容易走样。
+     * 字段集由契约定死（六个键、不许额外字段），显式列出比靠命名策略转换更不容易走样。
+     * {@code attempt} 是本次领取授予的编号，worker 在 heartbeat / complete 里原样回传；
+     * 尝试上限不下发。
      */
-    private static Map<String, Object> envelopeOf(Task task, int leaseSeconds) {
+    private static Map<String, Object> envelopeOf(Task task, int attempt, int leaseSeconds) {
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put(KEY_TASK_ID, task.getTaskId());
         envelope.put(KEY_AGENT_CONFIG_ID, task.getAgentConfigId());
         envelope.put(KEY_EXECUTOR, task.getExecutor());
         envelope.put(KEY_PAYLOAD, task.getPayload());
+        envelope.put(KEY_ATTEMPT, attempt);
         envelope.put(KEY_LEASE_SECONDS, leaseSeconds);
         return envelope;
     }
