@@ -39,16 +39,14 @@ class TaskCompleteUnavailableIntegrationTest {
     @Test
     @DisplayName("数据库取不到连接时提交结果返回 503 与「任务队列不可用」")
     void databaseUnavailableReturns503() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", "down__case-1");
+        result.put("model_patch", "patch");
+
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", "worker-db-down");
         body.put("status", "ok");
-        body.put("instance_id", "down__case-1");
-        body.put("model_patch", "patch");
-        body.put("error", "");
-        body.put("steps", 1);
-        body.put("tokens", 1);
-        body.put("total_cost", 0);
-        body.put("duration_seconds", 0);
+        body.put("result", result);
 
         ResponseEntity<Map> response = restTemplate.postForEntity(
                 "/api/tasks/some-task/complete", body, Map.class);

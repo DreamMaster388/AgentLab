@@ -138,13 +138,15 @@ public interface TaskMapper extends BaseMapper<Task> {
      * claimed 且未过期」与「写入终态」之间，过期扫描器可以把行刷成 {@code expired}，
      * 结果就会落进一条已过期的任务。
      *
-     * <p>{@code lease_expired} 由数据库时钟比较得出，不在应用侧用读出的时间戳再算一次；
-     * {@code instance_id} 直接从 JSON 载荷里取，用于比对提交的结果。
+     * <p>{@code lease_expired} 由数据库时钟比较得出，不在应用侧用读出的时间戳再算一次。
+     * {@code executor} 用来挑选结果校验器；{@code payload} 原样带出给校验器读，不在 SQL 里
+     * 预先掏出某一个键——那是校验器自己的事。
      */
     @Select("""
             SELECT status,
                    worker_id,
-                   payload ->> '$.instance_id' AS instance_id,
+                   executor,
+                   payload,
                    (lease_expires_at IS NOT NULL AND lease_expires_at <= NOW(3)) AS lease_expired
               FROM task
              WHERE task_id = #{taskId}

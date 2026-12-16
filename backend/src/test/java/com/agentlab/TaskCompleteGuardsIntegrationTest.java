@@ -17,9 +17,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 02 归属、租约与实例校验：非 {@code claimed}（含 {@code pending}）410、已过期 410 并惰性
- * 刷成 {@code expired}、「过期优先于归属」、归属不符 409、{@code instance_id} 不符 409
- * 且排在归属之后。
+ * 02 归属与租约校验：非 {@code claimed}（含 {@code pending}）410、已过期 410 并惰性刷成
+ * {@code expired}、「过期优先于归属」、归属不符 409。
+ *
+ * <p>本轮起服务里不再有 {@code instance_id} 的 409 分支——那件事归 {@code swebench_generate}
+ * 的结果校验器判 400，本轮（票 01）尚未引入它。
  *
  * <p>期望值来自规格：HTTP 状态码与文案字面量、库里状态与行数，不由被测代码推导。
  */
@@ -40,7 +42,7 @@ class TaskCompleteGuardsIntegrationTest {
         jdbcTemplate.update("update task set status = 'expired' where task_id = ?", taskId);
 
         for (String worker : new String[]{"worker-owner", "worker-other"}) {
-            ResponseEntity<Map> response = complete(taskId, okBody(worker, "exp__case-1"));
+            ResponseEntity<Map> response = complete(taskId, body(worker, "exp__case-1"));
 
             assertThat(response.getStatusCode()).as("调用方 %s", worker).isEqualTo(HttpStatus.GONE);
             assertThat(response.getBody()).containsOnlyKeys("detail");
@@ -55,11 +57,11 @@ class TaskCompleteGuardsIntegrationTest {
     void finishedTaskWithOtherWorkerReturns410() {
         for (String status : new String[]{"succeeded", "failed"}) {
             String taskId = claimedTask("worker-owner", "fin__case-1", 60);
-            complete(taskId, okBody("worker-owner", "fin__case-1"));
+            complete(taskId, body("worker-owner", "fin__case-1"));
             jdbcTemplate.update("update task set status = ? where task_id = ?", status, taskId);
             Map<String, Object> before = taskRowOf(taskId);
 
-            ResponseEntity<Map> response = complete(taskId, okBody("worker-other", "fin__case-1"));
+            ResponseEntity<Map> response = complete(taskId, body("worker-other", "fin__case-1"));
 
             assertThat(response.getStatusCode()).as("状态 %s", status).isEqualTo(HttpStatus.GONE);
             assertThat(response.getBody().get("detail")).isEqualTo("任务租约已失效");
@@ -73,7 +75,7 @@ class TaskCompleteGuardsIntegrationTest {
     void pendingTaskReturns410() {
         String taskId = pendingTask("pend__case-1");
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-any", "pend__case-1"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-any", "pend__case-1"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GONE);
         assertThat(response.getBody()).containsOnlyKeys("detail");
@@ -87,7 +89,7 @@ class TaskCompleteGuardsIntegrationTest {
         String taskId = claimedTask("worker-late", "late__case-1", -10);
         Map<String, Object> before = taskRowOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-late", "late__case-1"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-late", "late__case-1"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GONE);
         assertThat(response.getBody()).containsOnlyKeys("detail");
@@ -106,7 +108,7 @@ class TaskCompleteGuardsIntegrationTest {
     void expiredBeatsOwnership() {
         String taskId = claimedTask("worker-owner", "prio__case-1", -10);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-other", "prio__case-1"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-other", "prio__case-1"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GONE);
         assertThat(statusOf(taskId)).isEqualTo("expired");
@@ -119,7 +121,7 @@ class TaskCompleteGuardsIntegrationTest {
         String taskId = claimedTask("worker-owner", "own__case-1", 60);
         Map<String, Object> before = taskRowOf(taskId);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-intruder", "own__case-1"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-intruder", "own__case-1"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.getBody()).containsOnlyKeys("detail");
@@ -129,28 +131,14 @@ class TaskCompleteGuardsIntegrationTest {
     }
 
     @Test
-    @DisplayName("instance_id 与任务载荷不一致：409 且不落库，即使 worker_id 一致")
-    void instanceIdMismatchReturns409() {
-        String taskId = claimedTask("worker-owner", "real__case-1", 60);
-
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-owner", "wrong__case-99"));
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(response.getBody()).containsOnlyKeys("detail");
-        assertThat(response.getBody().get("detail")).isEqualTo("instance_id 与任务不一致");
-        assertThat(statusOf(taskId)).isEqualTo("claimed");
-        assertThat(countResults(taskId)).isZero();
-    }
-
-    @Test
-    @DisplayName("instance_id 校验排在归属之后：别人的身份提交实例编号也不对的任务报归属错误")
-    void ownershipIsCheckedBeforeInstanceId() {
+    @DisplayName("归属判定排在结果体校验之前：别人的身份提交结果体有问题也报 409")
+    void ownershipIsCheckedBeforeResultValidation() {
         String taskId = claimedTask("worker-owner", "real__case-2", 60);
 
-        ResponseEntity<Map> response = complete(taskId, okBody("worker-intruder", "wrong__case-99"));
+        ResponseEntity<Map> response = complete(taskId, body("worker-intruder", "wrong__case-99"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(response.getBody().get("detail")).as("不因实例校验泄漏载荷").isEqualTo("任务不属于该 worker");
+        assertThat(response.getBody().get("detail")).as("不因结果体校验泄漏载荷").isEqualTo("任务不属于该 worker");
         assertThat(countResults(taskId)).isZero();
     }
 
@@ -160,17 +148,20 @@ class TaskCompleteGuardsIntegrationTest {
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete", body, Map.class);
     }
 
-    private static Map<String, Object> okBody(String workerId, String instanceId) {
+    private static Map<String, Object> body(String workerId, String instanceId) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("instance_id", instanceId);
+        result.put("model_patch", "patch");
+        result.put("error", "");
+        result.put("steps", 30);
+        result.put("tokens", 260981);
+        result.put("total_cost", 0.0759);
+        result.put("duration_seconds", 92.305);
+
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
         body.put("status", "ok");
-        body.put("instance_id", instanceId);
-        body.put("model_patch", "patch");
-        body.put("error", "");
-        body.put("steps", 30);
-        body.put("tokens", 260981);
-        body.put("total_cost", 0.0759);
-        body.put("duration_seconds", 92.305);
+        body.put("result", result);
         return body;
     }
 

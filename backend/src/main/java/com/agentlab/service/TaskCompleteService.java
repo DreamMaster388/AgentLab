@@ -5,10 +5,16 @@ import com.agentlab.common.LeaseLostException;
 import com.agentlab.common.NotFoundException;
 import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.dto.TaskResultView;
+import com.agentlab.entity.Task;
 import com.agentlab.entity.TaskCompleteState;
 import com.agentlab.entity.TaskResult;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
+import com.agentlab.validation.CompleteRequestValidator;
+import com.agentlab.validation.ResultValidatorRegistry;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
@@ -16,9 +22,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.sql.SQLException;
+import java.util.Map;
 
 /**
  * 任务完成（{@code POST /api/tasks/{task_id}/complete}）。
@@ -29,6 +34,8 @@ import java.sql.SQLException;
  *
  * <p>时间全部取自数据库时钟：{@code lease_expired} 与 {@code completed_at} 都由 SQL 计算，
  * 应用与数据库时钟不一致时不会得出两个结论。
+ *
+ * <p>平台不解释结果体的内容：{@code result} 原样入库。
  */
 @Slf4j
 @Service
@@ -38,9 +45,13 @@ public class TaskCompleteService {
     /** 死锁重试次数上限，与领取、心跳一致：死锁是瞬态，重试比让 worker 看到 503 好。 */
     private static final int MAX_DEADLOCK_RETRIES = 3;
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
     private final TaskMapper taskMapper;
 
     private final TaskResultMapper taskResultMapper;
+
+    private final ResultValidatorRegistry resultValidatorRegistry;
 
     private final TransactionTemplate transactionTemplate;
 
@@ -49,7 +60,7 @@ public class TaskCompleteService {
      * 在事务内抛异常会把「顺手标成 expired」一起回滚掉。
      */
     private enum Outcome {
-        CREATED, DUPLICATE, NOT_FOUND, LEASE_LOST, NOT_OWNED, INSTANCE_MISMATCH
+        CREATED, DUPLICATE, NOT_FOUND, LEASE_LOST, NOT_OWNED
     }
 
     /**
@@ -59,23 +70,22 @@ public class TaskCompleteService {
      * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
      * 据此退避重试。其它异常保持原样上抛。
      */
-    public void complete(String taskId, CompleteResultValidator.CompleteResult result) {
-        Outcome outcome = runWithDeadlockRetry(taskId, result);
+    public void complete(String taskId, CompleteRequestValidator.CompleteRequest request) {
+        Outcome outcome = runWithDeadlockRetry(taskId, request);
         switch (outcome) {
             case NOT_FOUND -> throw new NotFoundException("任务不存在");
             case LEASE_LOST -> throw new LeaseLostException("任务租约已失效");
             case NOT_OWNED -> throw new ConflictException("任务不属于该 worker");
-            case INSTANCE_MISMATCH -> throw new ConflictException("instance_id 与任务不一致");
             default -> {
                 // CREATED 与 DUPLICATE 都是 200：重复提交不覆盖第一次结果
             }
         }
     }
 
-    private Outcome runWithDeadlockRetry(String taskId, CompleteResultValidator.CompleteResult result) {
+    private Outcome runWithDeadlockRetry(String taskId, CompleteRequestValidator.CompleteRequest request) {
         for (int attempt = 1; ; attempt++) {
             try {
-                return transactionTemplate.execute(status -> completeInTransaction(taskId, result));
+                return transactionTemplate.execute(status -> completeInTransaction(taskId, request));
             } catch (DataAccessException | TransactionException ex) {
                 if (isDeadlock(ex)) {
                     if (attempt >= MAX_DEADLOCK_RETRIES) {
@@ -94,10 +104,10 @@ public class TaskCompleteService {
     /**
      * 判定顺序固定：行不存在 → 不是 {@code claimed}（含 {@code pending} / {@code expired} /
      * {@code succeeded} / {@code failed}）→ 仍 {@code claimed} 但已过期（顺手刷成
-     * {@code expired}）→ 归属不符 → {@code instance_id} 不符 → 已完成且同 worker 幂等 →
-     * 首次提交落库。
+     * {@code expired}）→ 已完成且同 worker 幂等（短路，不比对请求体、不改库）→ 归属不符 →
+     * 按 {@code task.executor} 分派的结果校验器（不过抛 400，整个事务回滚）→ 首次提交落库。
      */
-    private Outcome completeInTransaction(String taskId, CompleteResultValidator.CompleteResult result) {
+    private Outcome completeInTransaction(String taskId, CompleteRequestValidator.CompleteRequest request) {
         TaskCompleteState state = taskMapper.selectCompleteStateForUpdate(taskId);
         if (state == null) {
             return Outcome.NOT_FOUND;
@@ -105,7 +115,7 @@ public class TaskCompleteService {
         if (!"claimed".equals(state.getStatus())) {
             return switch (state.getStatus()) {
                 case "succeeded", "failed" -> {
-                    if (result.workerId().equals(state.getWorkerId())) {
+                    if (request.workerId().equals(state.getWorkerId())) {
                         // 幂等：只依赖状态与 worker_id，不比对请求体内容
                         yield Outcome.DUPLICATE;
                     }
@@ -119,15 +129,15 @@ public class TaskCompleteService {
             taskMapper.markExpired(taskId);
             return Outcome.LEASE_LOST;
         }
-        if (!result.workerId().equals(state.getWorkerId())) {
+        if (!request.workerId().equals(state.getWorkerId())) {
             return Outcome.NOT_OWNED;
         }
-        if (!result.instanceId().equals(state.getInstanceId())) {
-            return Outcome.INSTANCE_MISMATCH;
-        }
 
-        String finalStatus = "ok".equals(result.status()) ? "succeeded" : "failed";
-        int affected = taskMapper.markFinished(taskId, result.workerId(), finalStatus);
+        // 结果体校验按任务的执行器分派；失败抛 400 并由本事务回滚整个过程（任务状态不变、不落结果行）
+        resultValidatorRegistry.validate(toTask(taskId, state), request.result());
+
+        String finalStatus = "ok".equals(request.status()) ? "succeeded" : "failed";
+        int affected = taskMapper.markFinished(taskId, request.workerId(), finalStatus);
         if (affected != 1) {
             // 行已被本事务锁住却没能更新，属于不应发生的情况；按失效处理比返回静默的成功安全
             log.warn("任务 {} 锁住后未能置为终态，影响行数 {}", taskId, affected);
@@ -136,16 +146,44 @@ public class TaskCompleteService {
 
         TaskResult entity = new TaskResult();
         entity.setTaskId(taskId);
-        entity.setInstanceId(result.instanceId());
-        entity.setModelPatch(result.modelPatch());
-        // ok 时请求体的空串 error 落成 NULL：「没有错误」与「错误文本为空」不混淆
-        entity.setError(result.error().isEmpty() ? null : result.error());
-        entity.setSteps((int) result.steps());
-        entity.setTokens(result.tokens());
-        entity.setTotalCost(result.totalCost().setScale(4, RoundingMode.HALF_UP));
-        entity.setDurationSeconds(result.durationSeconds().doubleValue());
+        entity.setResult(jsonTextOf(request.result()));
         taskResultMapper.insertWithDatabaseClock(entity);
         return Outcome.CREATED;
+    }
+
+    /**
+     * 把锁行快照拼成校验器要看的任务记录：只填它会读的两项（执行器与载荷），
+     * 不为了凑实体再去查一次库——这一行刚被本事务锁住，回读只会多一次往返。
+     */
+    private static Task toTask(String taskId, TaskCompleteState state) {
+        Task task = new Task();
+        task.setTaskId(taskId);
+        task.setExecutor(state.getExecutor());
+        task.setPayload(parsePayload(state.getPayload()));
+        return task;
+    }
+
+    private static Map<String, Object> parsePayload(String payload) {
+        if (payload == null) {
+            return null;
+        }
+        try {
+            return JSON.readValue(payload, new TypeReference<Map<String, Object>>() {
+            });
+        } catch (Exception ex) {
+            throw new IllegalStateException("任务载荷无法解析", ex);
+        }
+    }
+
+    /**
+     * 结果体的 JSON 文本，原样入库：不解析成结构化实体、不裁剪键、不做归一化。
+     */
+    private static String jsonTextOf(JsonNode result) {
+        try {
+            return JSON.writeValueAsString(result);
+        } catch (Exception ex) {
+            throw new IllegalStateException("结果体无法序列化", ex);
+        }
     }
 
     /**
