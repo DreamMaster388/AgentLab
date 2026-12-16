@@ -5,7 +5,10 @@
   "description": "Worker 能力声明：worker 领取任务时上报自己是谁、能执行哪些执行器类型、愿意等待多久。对应 `POST /api/tasks/claim` 的请求体。平台只把 `executor` 落在 `executors` 里的任务分配给该 worker。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["worker_id", "executors"],
+  "required": [
+    "worker_id",
+    "executors"
+  ],
   "properties": {
     "worker_id": {
       "type": "string",
@@ -34,8 +37,11 @@
   "$defs": {
     "executor": {
       "type": "string",
-      "enum": ["swebench_generate", "swebench_judge"],
-      "description": "执行器类型。`swebench_generate` 在 SWE-bench 实例容器内运行 Agent 并产出补丁；`swebench_judge` 调用官方 harness 判分。本轮只实现 `swebench_generate`，`swebench_judge` 已在枚举中预留。"
+      "enum": [
+        "swebench_generate",
+        "swebench_judge"
+      ],
+      "description": "执行器类型。`swebench_generate` 在 SWE-bench 实例容器内运行 Agent 并产出补丁；`swebench_judge` 调用官方 harness 判分，其任务由平台在生成任务提交 `ok` 时自动入队，没有主动创建入口。"
     }
   }
 }

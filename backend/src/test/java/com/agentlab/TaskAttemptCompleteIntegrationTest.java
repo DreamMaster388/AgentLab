@@ -47,7 +47,7 @@ class TaskAttemptCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, "worker-owner", 2, "ok", "ok__case-1");
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
         assertThat(countResults(taskId)).isEqualTo(1);
     }
@@ -121,7 +121,7 @@ class TaskAttemptCompleteIntegrationTest {
         ResponseEntity<Map> duplicate = complete(taskId, "worker-owner", 2, "ok", "idem__case-1");
 
         assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(duplicate.getBody()).containsOnlyKeys("accepted");
+        assertThat(duplicate.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(rowOf(taskId)).isEqualTo(rowBefore);
         assertThat(resultOf(taskId)).isEqualTo(resultBefore);
 
@@ -310,7 +310,7 @@ class TaskAttemptCompleteIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, ?, ?, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, newConfig(), "{\"instance_id\":\"" + instanceId + "\"}",
+                taskId, newConfig(), TestPayloads.generate(instanceId),
                 status, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }

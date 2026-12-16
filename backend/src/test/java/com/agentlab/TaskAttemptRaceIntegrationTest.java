@@ -54,6 +54,10 @@ class TaskAttemptRaceIntegrationTest {
      */
     @BeforeEach
     void drainClaimableTasks() {
+        // 判分任务自引用外键 RESTRICT：先删判分任务（及其结果行），再删可领取的生成任务
+        jdbcTemplate.update("delete from task_result where task_id in "
+                + "(select task_id from (select task_id from task where source_task_id is not null) t)");
+        jdbcTemplate.update("delete from task where source_task_id is not null");
         jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
     }
 
@@ -292,7 +296,7 @@ class TaskAttemptRaceIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, ?, ?, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}",
+                taskId, configId, TestPayloads.generate(instanceId),
                 status, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }

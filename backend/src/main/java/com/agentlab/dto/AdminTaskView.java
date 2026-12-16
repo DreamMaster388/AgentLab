@@ -21,6 +21,9 @@ public class AdminTaskView {
 
     private String agentConfigId;
 
+    /** 来源生成任务编号；生成任务为 {@code null}。 */
+    private String sourceTaskId;
+
     private String executor;
 
     private Map<String, Object> payload;
@@ -38,6 +41,7 @@ public class AdminTaskView {
         return AdminTaskView.builder()
                 .taskId(entity.getTaskId())
                 .agentConfigId(entity.getAgentConfigId())
+                .sourceTaskId(entity.getSourceTaskId())
                 .executor(entity.getExecutor())
                 .payload(entity.getPayload())
                 .status(entity.getStatus())

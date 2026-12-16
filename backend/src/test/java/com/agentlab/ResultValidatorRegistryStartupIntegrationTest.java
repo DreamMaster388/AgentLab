@@ -37,6 +37,20 @@ class ResultValidatorRegistryStartupIntegrationTest {
                 .run(context -> assertThat(context).hasNotFailed());
     }
 
+    @Test
+    @DisplayName("某个执行器没有校验器：入站校验按平台缺陷抛 IllegalStateException")
+    void missingValidatorIsPlatformDefect() {
+        ResultValidatorRegistry registry = new ResultValidatorRegistry(
+                java.util.List.of(validator("swebench_generate")));
+        com.agentlab.entity.Task task = new com.agentlab.entity.Task();
+        task.setExecutor("swebench_unimplemented");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        registry.validate(task, "ok", com.fasterxml.jackson.databind.node.JsonNodeFactory
+                                .instance.objectNode()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     private static ResultValidator validator(String executor) {
         return new ResultValidator() {
             @Override
@@ -45,7 +59,7 @@ class ResultValidatorRegistryStartupIntegrationTest {
             }
 
             @Override
-            public void validate(com.agentlab.entity.Task task, JsonNode result) {
+            public void validate(com.agentlab.entity.Task task, String status, JsonNode result) {
                 // 装配规则与校验内容无关
             }
         };

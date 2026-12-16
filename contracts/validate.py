@@ -72,6 +72,8 @@ def main() -> int:
                   "examples/claim/swebench-worker.json")
     ok &= _accept("task-envelope.schema.json", _example("task-envelope/astropy-12907.json"),
                   "examples/task-envelope/astropy-12907.json")
+    ok &= _accept("task-envelope.schema.json", _example("task-envelope/astropy-12907-judge.json"),
+                  "examples/task-envelope/astropy-12907-judge.json")
     ok &= _accept("task-result.schema.json", _example("complete/ok.json"),
                   "examples/complete/ok.json")
     ok &= _accept("task-result.schema.json", _example("complete/error.json"),
@@ -79,6 +81,7 @@ def main() -> int:
     ok &= _accept("agent-config.schema.json", _example("agent-config/full.json"),
                   "examples/agent-config/full.json")
 
+    judge_envelope = _example("task-envelope/astropy-12907-judge.json")
     ok_result = _example("complete/ok.json")
     err_result = _example("complete/error.json")
     envelope = _example("task-envelope/astropy-12907.json")
@@ -136,10 +139,29 @@ def main() -> int:
         (lambda d: d.pop("lease_seconds"), "envelope 缺 lease_seconds"),
         (lambda d: d.pop("attempt"), "envelope 缺 attempt"),
         (lambda d: d.update(attempt=0), "envelope 的 attempt 为 0"),
+        (lambda d: d["payload"].update(model_patch="diff --git ..."), "生成载荷混入 model_patch"),
+        (lambda d: d.update(source_task_id="8f3c2d1e-5a4b-4c7d-9e0f-1a2b3c4d5e6f"), "信封出现 source_task_id"),
     ):
         doc = json.loads(json.dumps(envelope))
         mutate(doc)
         ok &= _reject("task-envelope.schema.json", doc, label)
+
+    # 判分信封：agent_config_id 必填但可为 null，载荷九字段
+    for mutate, label in (
+        (lambda d: d["payload"].pop("model_patch"), "判分载荷缺 model_patch"),
+        (lambda d: d["payload"].update(model_patch=7), "判分载荷 model_patch 不是字符串"),
+        (lambda d: d.pop("agent_config_id"), "判分信封缺 agent_config_id 键"),
+        (lambda d: d["payload"].update(patch="diff --git ..."), "判分载荷含 gold patch"),
+        (lambda d: d.update(source_task_id="8f3c2d1e-5a4b-4c7d-9e0f-1a2b3c4d5e6f"), "判分信封出现 source_task_id"),
+    ):
+        doc = json.loads(json.dumps(judge_envelope))
+        mutate(doc)
+        ok &= _reject("task-envelope.schema.json", doc, label)
+
+    ok &= _accept("task-envelope.schema.json",
+                  {**json.loads(json.dumps(judge_envelope)), "payload": {
+                      **judge_envelope["payload"], "model_patch": ""}},
+                  "判分载荷 model_patch 允许空串")
 
     print("ALL PASS" if ok else "SOME FAILED")
     return 0 if ok else 1

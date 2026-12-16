@@ -1,0 +1,24 @@
+{
+  "task_id": "b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e",
+  "agent_config_id": null,
+  "executor": "swebench_judge",
+  "payload": {
+    "instance_id": "astropy__astropy-12907",
+    "image": "swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
+    "problem_statement": "Modeling's `separability_matrix` does not compute separability correctly for nested CompoundModels",
+    "eval_script": "#!/bin/bash\nset -uxo pipefail\nsource /opt/miniconda3/bin/activate\nconda activate testbed\ncd /testbed\n: '>>>>> Start Test Output'\npytest -rA astropy/modeling/tests/test_separable.py\n: '>>>>> End Test Output'\n",
+    "test_patch": "diff --git a/astropy/modeling/tests/test_separable.py b/astropy/modeling/tests/test_separable.py\n--- a/astropy/modeling/tests/test_separable.py\n+++ b/astropy/modeling/tests/test_separable.py\n@@ -28,6 +28,13 @@\n p1 = models.Polynomial1D(1, name='p1')\n",
+    "test_files": [],
+    "FAIL_TO_PASS": [
+      "astropy/modeling/tests/test_separable.py::test_separable[compound_model6-result6]",
+      "astropy/modeling/tests/test_separable.py::test_separable[compound_model9-result9]"
+    ],
+    "PASS_TO_PASS": [
+      "astropy/modeling/tests/test_separable.py::test_coord_matrix",
+      "astropy/modeling/tests/test_separable.py::test_cdot"
+    ],
+    "model_patch": "diff --git a/astropy/modeling/separable.py b/astropy/modeling/separable.py\n--- a/astropy/modeling/separable.py\n+++ b/astropy/modeling/separable.py\n@@ -1261,7 +1261,8 @@ def _cstack(left, right):\n-            output_field.replace(encode_ascii('E'), encode_ascii('D'))\n+            output_field[:] = output_field.replace(encode_ascii('E'),\n+                                                   encode_ascii('D'))\n"
+  },
+  "attempt": 1,
+  "lease_seconds": 60
+}

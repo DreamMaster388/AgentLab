@@ -53,7 +53,7 @@ class TaskCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, okBody("worker-own", "ok", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(response.getBody().get("accepted")).isEqualTo(true);
 
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
@@ -107,7 +107,7 @@ class TaskCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, okBody("worker-fail", "error", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
 
         assertThat(statusOf(taskId)).isEqualTo("failed");
         JsonNode stored = jsonOf(resultRowOf(taskId));
@@ -143,7 +143,7 @@ class TaskCompleteIntegrationTest {
         Map<String, Object> data = (Map<String, Object>) detail.getBody().get("data");
 
         assertThat(data).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(data.get("status")).isEqualTo("succeeded");
     }
 
@@ -331,7 +331,7 @@ class TaskCompleteIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval 60 second))",
-                taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId);
+                taskId, configId, TestPayloads.generate(instanceId), workerId);
         return taskId;
     }
 }

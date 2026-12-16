@@ -36,12 +36,12 @@ class TaskCompleteResultValidatorIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("结果体只有 instance_id 一个键也接受：其余字段一律不校验")
+    @DisplayName("ok 提交带 instance_id 与 model_patch 即可通过：其余字段一律不校验")
     void minimalResultWithMatchingInstanceIdIsAccepted() {
         String taskId = claimedTask("worker-min", "min__case-1", "swebench_generate");
 
         ResponseEntity<Map> response = complete(taskId,
-                body("worker-min", "ok", Map.of("instance_id", "min__case-1")));
+                body("worker-min", "ok", Map.of("instance_id", "min__case-1", "model_patch", "patch")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
@@ -54,6 +54,7 @@ class TaskCompleteResultValidatorIntegrationTest {
         String taskId = claimedTask("worker-unknown", "unk__case-1", "swebench_generate");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("instance_id", "unk__case-1");
+        result.put("model_patch", "patch");
         result.put("steps", "not-a-number");
         result.put("error", 42);
         result.put("whatever", Map.of("nested", List.of(1, 2)));
@@ -74,12 +75,12 @@ class TaskCompleteResultValidatorIntegrationTest {
 
         List<Map<String, Object>> invalidResults = List.of(
                 Map.of("model_patch", "patch"),
-                Map.of("instance_id", 123),
-                Map.of("instance_id", ""),
-                Map.of("instance_id", "   "),
-                Map.of("instance_id", "val__case-99"),
+                Map.of("instance_id", 123, "model_patch", "patch"),
+                Map.of("instance_id", "", "model_patch", "patch"),
+                Map.of("instance_id", "   ", "model_patch", "patch"),
+                Map.of("instance_id", "val__case-99", "model_patch", "patch"),
                 Map.of(),
-                Map.of("instance_id", List.of("val__case-1")));
+                Map.of("instance_id", List.of("val__case-1"), "model_patch", "patch"));
 
         for (Map<String, Object> result : invalidResults) {
             ResponseEntity<Map> response = complete(taskId, body("worker-val", "ok", result));
@@ -108,24 +109,11 @@ class TaskCompleteResultValidatorIntegrationTest {
     }
 
     @Test
-    @DisplayName("执行器没有对应校验器时返回 500，任务状态不变、不落结果行")
-    void missingValidatorReturns500() {
-        String taskId = claimedTask("worker-judge", "judge__case-1", "swebench_judge");
-
-        ResponseEntity<Map> response = complete(taskId,
-                body("worker-judge", "ok", Map.of("instance_id", "judge__case-1")));
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
-        assertThat(response.getBody()).containsOnlyKeys("detail");
-        assertThat(statusOf(taskId)).isEqualTo("claimed");
-        assertThat(countResults(taskId)).isZero();
-    }
-
-    @Test
     @DisplayName("已完成任务的同 worker 重复提交短路在子类校验之前：结果体不合规仍 200 且不改库")
     void duplicateShortCircuitsBeforeResultValidator() {
         String taskId = claimedTask("worker-short", "short__case-1", "swebench_generate");
-        assertThat(complete(taskId, body("worker-short", "ok", Map.of("instance_id", "short__case-1")))
+        assertThat(complete(taskId, body("worker-short", "ok",
+                Map.of("instance_id", "short__case-1", "model_patch", "first")))
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> resultBefore = jdbcTemplate.queryForMap(
                 "select * from task_result where task_id = ?", taskId);
@@ -133,7 +121,7 @@ class TaskCompleteResultValidatorIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, body("worker-short", "ok", Map.of("model_patch", "x")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(jdbcTemplate.queryForMap("select * from task_result where task_id = ?", taskId))
                 .isEqualTo(resultBefore);
         assertThat(countResults(taskId)).isEqualTo(1);
@@ -165,7 +153,7 @@ class TaskCompleteResultValidatorIntegrationTest {
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, ?, ?, 'claimed', 1, ?, now(3), date_add(now(3), interval 60 second))",
-                taskId, configId, executor, "{\"instance_id\":\"" + instanceId + "\"}", workerId);
+                taskId, configId, executor, TestPayloads.generate(instanceId), workerId);
         return taskId;
     }
 

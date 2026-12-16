@@ -48,6 +48,10 @@ class TaskClaimConcurrencyIntegrationTest {
     void drainPendingTasks() {
         // 领取不定序、可领取队列含 pending 与 expired，两者都要清；
         // 队列里必须只剩被测任务，否则「并发领到的是我造的那几条」这类断言会串到别的用例
+        // 判分任务自引用外键 RESTRICT：先删判分任务（及其结果行），再删可领取的生成任务
+        jdbcTemplate.update("delete from task_result where task_id in "
+                + "(select task_id from (select task_id from task where source_task_id is not null) t)");
+        jdbcTemplate.update("delete from task where source_task_id is not null");
         jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
     }
 
