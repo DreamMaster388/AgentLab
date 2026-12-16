@@ -63,7 +63,8 @@ class TaskClaimSchemaIntegrationTest {
     void claimedStatusWithoutOwnerIsRejected() {
         String taskId = pendingTask();
 
-        assertCheckViolated(() -> jdbcTemplate.update("update task set status = 'claimed' where task_id = ?", taskId));
+        assertCheckViolated(() -> jdbcTemplate.update(
+                "update task set status = 'claimed', attempt = 1 where task_id = ?", taskId));
     }
 
     @Test
@@ -71,11 +72,12 @@ class TaskClaimSchemaIntegrationTest {
     void residualOwnerOnPendingIsRejected() {
         String taskId = pendingTask();
         jdbcTemplate.update(
-                "update task set status = 'claimed', worker_id = 'w-1', claimed_at = now(3), "
+                "update task set status = 'claimed', attempt = 1, worker_id = 'w-1', claimed_at = now(3), "
                         + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
                 taskId);
 
-        assertCheckViolated(() -> jdbcTemplate.update("update task set status = 'pending' where task_id = ?", taskId));
+        assertCheckViolated(() -> jdbcTemplate.update(
+                "update task set status = 'pending', attempt = 0 where task_id = ?", taskId));
     }
 
     // ---------- helpers ----------

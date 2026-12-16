@@ -45,6 +45,7 @@ class TaskCompleteUnavailableIntegrationTest {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", "worker-db-down");
+        body.put("attempt", 1);
         body.put("status", "ok");
         body.put("result", result);
 

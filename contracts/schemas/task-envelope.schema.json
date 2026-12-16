@@ -5,7 +5,7 @@
   "description": "任务信封：平台分配给 worker 的一条单实例工作项。对应 `POST /api/tasks/claim` 命中任务时的 200 响应体。一个信封 = 一个 SWE-bench 实例（粒度由 payload.instance_id 决定），任务自包含，worker 不需要回查平台即可执行。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["task_id", "agent_config_id", "executor", "payload", "lease_seconds"],
+  "required": ["task_id", "agent_config_id", "executor", "payload", "attempt", "lease_seconds"],
   "properties": {
     "task_id": {
       "type": "string",
@@ -24,10 +24,15 @@
     "payload": {
       "$ref": "#/$defs/swebench_payload"
     },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "本次领取授予的尝试编号：一次成功领取对应一个唯一的 attempt，任务每次被重新领取就加一（1..3）。worker 必须在 heartbeat / complete 的请求体中原样回传，它与 `worker_id` 一起决定这次执行是否仍是任务的主人；旧 attempt 的请求一律 410。"
+    },
     "lease_seconds": {
       "type": "number",
       "exclusiveMinimum": 0,
-      "description": "租约时长（秒），自平台分配该任务起算。worker 需在此期间内完成任务，或按心跳间隔续租；租约到期后任务不再属于该 worker，后续 heartbeat / complete 返回 410。"
+      "description": "租约时长（秒），自平台分配该任务起算。worker 需在此期间内完成任务，或按心跳间隔续租；租约到期后这次执行不再有效，后续 heartbeat / complete 返回 410。"
     }
   },
   "$defs": {

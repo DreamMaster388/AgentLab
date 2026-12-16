@@ -143,7 +143,7 @@ class TaskCompleteIntegrationTest {
         Map<String, Object> data = (Map<String, Object>) detail.getBody().get("data");
 
         assertThat(data).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "created_at", "updated_at");
+                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(data.get("status")).isEqualTo("succeeded");
     }
 
@@ -260,10 +260,11 @@ class TaskCompleteIntegrationTest {
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete", body, Map.class);
     }
 
-    /** 只有顶层三键的协议请求体。 */
+    /** 只有顶层四键的协议请求体。 */
     private static Map<String, Object> leafBody(String workerId, String status) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", status);
         body.put("result", swebenchResult("bad__case-1", "patch", ""));
         return body;
@@ -272,6 +273,7 @@ class TaskCompleteIntegrationTest {
     private static Map<String, Object> okBody(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", status);
         body.put("result", result);
         return body;
@@ -325,9 +327,9 @@ class TaskCompleteIntegrationTest {
 
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval 60 second))",
                 taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId);
         return taskId;

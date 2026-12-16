@@ -25,6 +25,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 到期时刻被推后而领取时刻不变、可反复续租；请求体不合规 400；
  * 任务不存在 404；归属不符 409；错误体只含 detail。
  *
+ * <p>请求体必须带 {@code attempt}：本类里任务一律处于 {@code attempt = 1}，
+ * {@code attempt} 的完整判定矩阵见 {@code TaskAttemptHeartbeatIntegrationTest}。
+ *
  * <p>期望值来自契约与规格：响应只有一个键、租约默认 60，不由被测代码推导。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -90,13 +93,24 @@ class TaskHeartbeatIntegrationTest {
         String taskId = claimedTask("worker-bad", 60);
         Map<String, Object> before = rowOf(taskId);
 
+        Map<String, Object> nullAttempt = new LinkedHashMap<>();
+        nullAttempt.put("worker_id", "worker-bad");
+        nullAttempt.put("attempt", null);
+
         List<Map<String, Object>> invalidBodies = List.of(
                 Map.of(),
-                Map.of("worker_id", ""),
-                Map.of("worker_id", "   "),
-                Map.of("worker_id", 123),
-                Map.of("worker_id", "x".repeat(129)),
-                Map.of("worker_id", "worker-bad", "unknown_field", 1)
+                Map.of("worker_id", "worker-bad"),
+                Map.of("attempt", 1),
+                Map.of("worker_id", "worker-bad", "attempt", 0),
+                Map.of("worker_id", "worker-bad", "attempt", -1),
+                Map.of("worker_id", "worker-bad", "attempt", "1"),
+                Map.of("worker_id", "worker-bad", "attempt", 1.5),
+                nullAttempt,
+                Map.of("worker_id", "", "attempt", 1),
+                Map.of("worker_id", "   ", "attempt", 1),
+                Map.of("worker_id", 123, "attempt", 1),
+                Map.of("worker_id", "x".repeat(129), "attempt", 1),
+                Map.of("worker_id", "worker-bad", "attempt", 1, "unknown_field", 1)
         );
 
         for (Map<String, Object> body : invalidBodies) {
@@ -158,11 +172,13 @@ class TaskHeartbeatIntegrationTest {
     }
 
     @Test
-    @DisplayName("已 expired / succeeded / failed 的任务，无论谁来心跳都是 410")
+    @DisplayName("已 expired / succeeded / failed / exhausted 的任务，无论谁来心跳都是 410")
     void nonClaimedStatusesReturn410ForAnyWorker() {
-        for (String status : List.of("expired", "succeeded", "failed")) {
-            String taskId = claimedTask("worker-owner-" + status, 60);
-            // 三个终态都保留归属三列（V5 起 succeeded / failed 也保留）
+        for (String status : List.of("expired", "succeeded", "failed", "exhausted")) {
+            // exhausted 的 CHECK 要求 attempt = 3，其余状态 1..3 都合法
+            int attempt = "exhausted".equals(status) ? 3 : 1;
+            String taskId = claimedTask("worker-owner-" + status, 60, attempt);
+            // 四个非 claimed 状态都保留归属三列
             jdbcTemplate.update("update task set status = ? where task_id = ?", status, taskId);
 
             for (String caller : List.of("worker-owner-" + status, "worker-other")) {
@@ -203,11 +219,12 @@ class TaskHeartbeatIntegrationTest {
     }
 
     @Test
-    @DisplayName("expired 是终态：过期行不出现在待领取队列里，也不会被 claim 重新领到")
-    void expiredTaskIsNotClaimable() {
-        jdbcTemplate.update("delete from task where status = 'pending'");
-        String taskId = claimedTask("worker-terminal", -10);
-        heartbeat(taskId, "worker-terminal");
+    @DisplayName("exhausted 是终态：耗尽尝试的过期行不会被 claim 重新领到")
+    void exhaustedTaskIsNotClaimable() {
+        jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
+        String taskId = claimedTask("worker-terminal", -10, 3);
+        heartbeat(taskId, "worker-terminal", 3);
+        assertThat(rowOf(taskId).get("status")).isEqualTo("exhausted");
 
         Map<String, Object> capability = new LinkedHashMap<>();
         capability.put("worker_id", "worker-new");
@@ -215,8 +232,8 @@ class TaskHeartbeatIntegrationTest {
         capability.put("wait_seconds", 0);
         ResponseEntity<Map> claimed = restTemplate.postForEntity("/api/tasks/claim", capability, Map.class);
 
-        assertThat(claimed.getStatusCode()).isNotEqualTo(HttpStatus.OK);
-        assertThat(rowOf(taskId).get("status")).isEqualTo("expired");
+        assertThat(claimed.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(rowOf(taskId).get("status")).isEqualTo("exhausted");
     }
 
     @Test
@@ -236,8 +253,13 @@ class TaskHeartbeatIntegrationTest {
     // ---------- helpers ----------
 
     private ResponseEntity<Map> heartbeat(String taskId, String workerId) {
+        return heartbeat(taskId, workerId, 1);
+    }
+
+    private ResponseEntity<Map> heartbeat(String taskId, String workerId, int attempt) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", attempt);
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/heartbeat", body, Map.class);
     }
 
@@ -251,6 +273,10 @@ class TaskHeartbeatIntegrationTest {
 
     /** 直接写一行已领任务；{@code leaseOffsetSeconds} 为租约到期相对此刻的偏移（负数表示已过期）。 */
     private String claimedTask(String workerId, int leaseOffsetSeconds) {
+        return claimedTask(workerId, leaseOffsetSeconds, 1);
+    }
+
+    private String claimedTask(String workerId, int leaseOffsetSeconds, int attempt) {
         String configId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
@@ -258,11 +284,11 @@ class TaskHeartbeatIntegrationTest {
 
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, configId, workerId, leaseOffsetSeconds);
+                taskId, configId, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }
 }

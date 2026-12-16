@@ -91,7 +91,7 @@ class TaskResultSchemaIntegrationTest {
         for (String status : List.of("succeeded", "failed")) {
             String taskId = pendingTask();
             jdbcTemplate.update(
-                    "update task set status = 'claimed', worker_id = 'w-fin', claimed_at = now(3), "
+                    "update task set status = 'claimed', attempt = 1, worker_id = 'w-fin', claimed_at = now(3), "
                             + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
                     taskId);
 
@@ -119,8 +119,9 @@ class TaskResultSchemaIntegrationTest {
     void finishedWithoutOwnershipIsRejected() {
         String taskId = pendingTask();
 
+        // attempt 与状态一起改到 1，让唯一不合法的只有缺失的归属三列
         assertCheckViolated(() -> jdbcTemplate.update(
-                "update task set status = 'succeeded' where task_id = ?", taskId));
+                "update task set status = 'succeeded', attempt = 1 where task_id = ?", taskId));
     }
 
     @Test
@@ -157,7 +158,7 @@ class TaskResultSchemaIntegrationTest {
     private String finishedTask() {
         String taskId = pendingTask();
         jdbcTemplate.update(
-                "update task set status = 'claimed', worker_id = 'w-res', claimed_at = now(3), "
+                "update task set status = 'claimed', attempt = 1, worker_id = 'w-res', claimed_at = now(3), "
                         + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
                 taskId);
         jdbcTemplate.update("update task set status = 'succeeded' where task_id = ?", taskId);

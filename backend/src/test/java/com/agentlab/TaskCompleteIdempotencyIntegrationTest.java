@@ -178,7 +178,7 @@ class TaskCompleteIdempotencyIntegrationTest {
 
         String status = statusOf(taskId);
         int results = countResults(taskId);
-        assertThat(status).as("终态唯一地落在过期或成功之一").isIn("expired", "succeeded");
+        assertThat(status).as("终态唯一地落在过期或成功之一").isIn("expired", "exhausted", "succeeded");
         if ("expired".equals(status)) {
             assertThat(results).as("过期任务没有结果行").isZero();
         } else {
@@ -241,6 +241,7 @@ class TaskCompleteIdempotencyIntegrationTest {
     private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", status);
         body.put("result", result);
         return body;
@@ -266,9 +267,9 @@ class TaskCompleteIdempotencyIntegrationTest {
 
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
                 taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId, leaseOffsetSeconds);
         return taskId;

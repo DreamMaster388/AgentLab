@@ -160,6 +160,7 @@ class TaskCompleteGuardsIntegrationTest {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", workerId);
+        body.put("attempt", 1);
         body.put("status", "ok");
         body.put("result", result);
         return body;
@@ -179,9 +180,9 @@ class TaskCompleteGuardsIntegrationTest {
         String configId = newConfig();
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
                 taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId, leaseOffsetSeconds);
         return taskId;

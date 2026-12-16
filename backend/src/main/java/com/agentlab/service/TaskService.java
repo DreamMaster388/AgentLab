@@ -34,7 +34,7 @@ public class TaskService {
     /** 本轮唯一可创建的执行器；{@code swebench_judge} 已在表与原子里预留。 */
     public static final String EXECUTOR_SWEBENCH_GENERATE = "swebench_generate";
 
-    /** 新建任务的初始状态，也即待领取队列的标记。 */
+    /** 新建任务的初始状态，即可领取队列的标记（领取另含 {@code expired}）。 */
     public static final String STATUS_PENDING = "pending";
 
     /** 每页条数上限；请求超过即夹紧到该值。 */
@@ -72,6 +72,7 @@ public class TaskService {
         entity.setExecutor(EXECUTOR_SWEBENCH_GENERATE);
         entity.setPayload(request.getPayload());
         entity.setStatus(STATUS_PENDING);
+        entity.setAttempt(0);
 
         try {
             taskMapper.insert(entity);

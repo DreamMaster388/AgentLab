@@ -101,8 +101,22 @@ SQL
 | V4 | `V4__relax_task_claim_ownership_for_expired.sql` | 放宽归属 CHECK：`expired` 的行保留归属三列（`claimed` 仍要求三列全非空、其余状态仍要求三列全空） |
 | V5 | `V5__create_task_result.sql` | 新增 `task_result` 表（主键 `task_id` 兼外键 `ON DELETE RESTRICT`、`model_patch` 为 `MEDIUMTEXT`、`error` 可空）；归属 CHECK 再放宽，`succeeded` / `failed` 也保留归属三列，只剩 `pending` 要求全空 |
 | V6 | `V6__rebuild_task_result_as_json.sql` | 结果表改成三列统一形状：`task_id`（主键兼外键 `ON DELETE RESTRICT`）、`result`（JSON，结果体原文）、`completed_at`；旧的多列结构随旧形状一并丢弃 |
+| V7 | `V7__add_task_attempt_and_requeue.sql` | 新增 `attempt` 列（`pending` 为 0、领取加一、硬编码上限 3）；`status` 取值加 `exhausted`；`chk_task_attempt` 把状态与 `attempt` 绑死（`expired` 只允许 1..2、`exhausted` 只能是 3）；归属 CHECK 纳入 `exhausted`；队列索引收窄成 `(status, executor)`。历史 `task` / `task_result` 行在迁移里清空（回填 attempt 只能编造） |
 
-`task` 表含领取归属四状态（`claimed` / `expired` / `succeeded` / `failed`）保留的归属三列（`worker_id` / `claimed_at` / `lease_expires_at`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），全表只有三列 `task_id` / `result` / `completed_at`，所有执行器共用同一张表；不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status = 'pending'` 的行就是待领取队列，不引入独立队列表。
+`task` 表含 `attempt` 列（整数，领取计数）与五个保留归属三列（`worker_id` / `claimed_at` / `lease_expires_at`）的状态（`claimed` / `expired` / `exhausted` / `succeeded` / `failed`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），全表只有三列 `task_id` / `result` / `completed_at`，所有执行器共用同一张表；不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status IN ('pending', 'expired')` 的行就是可领取队列（**不定序**），不引入独立队列表。
+
+任务状态矩阵（`attempt` 上限硬编码 3，`MAX_ATTEMPTS`）：
+
+| status | 含义 | 可领取 | 可续租 | 可首次提交 | 可幂等提交 |
+| --- | --- | --- | --- | --- | --- |
+| `pending` | 等待首次领取（`attempt = 0`） | ✅ | ❌ | ❌ | ❌ |
+| `claimed` | 正在执行，租约有效（`attempt` 1..3） | ❌ | ✅ | ✅ | ❌ |
+| `expired` | 租约过期，等待重领（`attempt` 只可能 1..2） | ✅ | ❌ | ❌ | ❌ |
+| `succeeded` | Worker 执行成功 | ❌ | ❌ | ❌ | ✅ |
+| `failed` | Worker 执行失败（只来自 worker 提交 `status = error`） | ❌ | ❌ | ❌ | ✅ |
+| `exhausted` | 租约过期且尝试次数耗尽（`attempt = 3`，终态） | ❌ | ❌ | ❌ | ❌ |
+
+`exhausted` 与 `failed` 不是一回事：`failed` 是 worker 交回了 `status = error`，`failed` 任务在库里**有**结果行；`exhausted` 是最后一次尝试的租约到期且没人提交，库里**没有**结果行。若把耗尽也写成 `failed`，迟到的 complete 会撞上「已完成且同 worker → 幂等 200」，worker 会以为结果已收下。
 
 手动建库（仅当不想用自动建库时）：
 
@@ -145,7 +159,12 @@ backend/src/test/java/com/agentlab
 ├── TaskHeartbeatIntegrationTest.java         # 续租命中 / 400 / 404 / 409 / 410 与落库
 ├── TaskHeartbeatConfiguredLeaseIntegrationTest.java  # 租约配置项对响应与落库同步生效
 ├── TaskHeartbeatUnavailableIntegrationTest.java      # 心跳数据库不可用 503
-├── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约、幂等
+├── TaskLeaseSweeperIntegrationTest.java      # 扫描器回收过期租约（expired / exhausted）、幂等
+├── TaskAttemptSchemaIntegrationTest.java     # attempt 与状态绑死的 CHECK、归属 CHECK 含 exhausted
+├── TaskAttemptClaimIntegrationTest.java      # 领取递增 attempt、过期重领、exhausted 不可领、执行计划
+├── TaskAttemptHeartbeatIntegrationTest.java  # 续租的 attempt 判定矩阵（410 / 409 / 200）
+├── TaskAttemptCompleteIntegrationTest.java   # 提交的 attempt 判定矩阵与幂等条件
+├── TaskAttemptRaceIntegrationTest.java       # 心跳 / 提交 / 重领 / 扫描并发串扰下的不变量
 ├── TaskResultSchemaIntegrationTest.java      # task_result 三列结构与放宽后的归属 CHECK
 ├── TaskCompleteIntegrationTest.java          # 首次提交成功 / 失败、结果体原样落库、协议 400 / 404
 ├── TaskCompleteGuardsIntegrationTest.java    # 非 claimed 410、惰性过期、归属 409
@@ -210,7 +229,7 @@ backend
 
 - `POST /api/admin/tasks` 只认 `agent_config_id` 与 `payload`，其余字段（`executor`、`task_id`、`status`、`lease_seconds`）宽松忽略；`executor` 本轮固定 `swebench_generate`，`status` 固定 `pending`。
 - `payload` 按 `swebench_generate` 的八个字段严格校验（必填、类型、`instance_id` 格式、拒绝未知字段含 gold `patch`），不合规返回 400 包装体；引用的配置不存在返回 404 包装体。
-- 列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。
+- 列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。
 
 配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
 
@@ -220,23 +239,39 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
-| POST | `/api/tasks/{task_id}/heartbeat` | 续租；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属不符 409，租约失效 410，数据库不可用 503 |
-| POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, status, result}`；命中 200 返回 `{accepted}`，协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属不符 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/heartbeat` | 续租，请求体 `{worker_id, attempt}`；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属冲突或执行编号冲突 409，租约失效 410，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, attempt, status, result}`；命中 200 返回 `{accepted}`，协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属冲突或执行编号冲突 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
 
-complete 的请求体顶层只有 `worker_id`、`status`、`result` 三个协议键（多键或缺键 400）：`worker_id` 非空字符串、上限 128 字符；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
+complete 的请求体顶层只有 `worker_id`、`attempt`、`status`、`result` 四个协议键（多键或缺键 400）：`worker_id` 非空字符串、上限 128 字符；`attempt` 是整数且至少 1；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
 
-结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。本轮只有 `swebench_generate` 的实现，它只要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，其余字段一律放行。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务的同 `worker_id` 重复提交 200 短路，不跑校验器、不改库。结果校验器只作用于 complete 入站，与任务创建侧的载荷校验是两条路。
+结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。本轮只有 `swebench_generate` 的实现，它只要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，其余字段一律放行。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务、且 `attempt` 等于当前、`worker_id` 一致的重复提交 200 短路，不跑校验器、不改库；上一次尝试的 worker 重发同一份结果一律 410。结果校验器只作用于 complete 入站，与任务创建侧的载荷校验是两条路。
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
-领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，五个键：`task_id`、`agent_config_id`、`executor`、`payload`、`lease_seconds`。
+领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，六个键：`task_id`、`agent_config_id`、`executor`、`payload`、`attempt`、`lease_seconds`（`attempt` 是本次领取授予的编号，尝试上限不下发）。
 
-并发领取用 `FOR UPDATE SKIP LOCKED` 跳过被别的事务锁住的行，因此同一条任务最多被分配一次；队列顺序按 `(created_at, task_id)` 全局 FIFO。租约默认 60 秒，可用 `agentlab.claim.lease-seconds` 调整，`claimed_at` 与 `lease_expires_at` 由数据库时钟计算，`lease_seconds` 本身不落库。
+并发领取用 `FOR UPDATE SKIP LOCKED` 跳过被别的事务锁住的行，因此同一条任务最多被分配一次；可领取队列是 `status IN ('pending', 'expired')`，**不定序**（没有 `ORDER BY`，队列索引是 `(status, executor)`，执行计划仍是 `Using index`）。每次领取把 `attempt` 加一：`pending → claimed` 得 1，`expired → claimed` 得 2 或 3；重领覆盖 `worker_id` / `claimed_at` / `lease_expires_at`，旧那次尝试的归属不留档，也不按 `worker_id` 回避（同一个 worker 可以重领自己上次那条）。租约默认 60 秒，可用 `agentlab.claim.lease-seconds` 调整，`claimed_at` 与 `lease_expires_at` 由数据库时钟计算，`lease_seconds` 本身不落库。
 
-心跳的请求体只有 `{"worker_id": ...}`，同样严格校验：缺字段、非字符串、空串、超长、未知字段都返回 400。命中时把 `lease_expires_at` 重置为「此刻 + `lease_seconds`」，`claimed_at` 保持首次领取时刻，续租次数与总时长都不设上限；响应只有 `{"lease_seconds": ...}` 一个键，取当下的配置值。
+心跳的请求体是 `{"worker_id": ..., "attempt": ...}`，同样严格校验：缺字段、`worker_id` 非字符串/空串/超长、`attempt` 非整数/小于 1、未知字段都返回 400。命中时把 `lease_expires_at` 重置为「此刻 + `lease_seconds`」，`claimed_at` 保持首次领取时刻，续租次数与总时长都不设上限；响应只有 `{"lease_seconds": ...}` 一个键，取当下的配置值。
 
-心跳的判定顺序是**过期优先于归属**：任务不存在 404；状态不是 `claimed`（已 `expired` / `succeeded` / `failed`）一律 410，不看 `worker_id`；仍 `claimed` 但租约已到期一律 410，并在同一条条件更新里顺手把该行标成 `expired`；只有仍是 `claimed`、未过期、`worker_id` 不一致才返回 409。`expired` 是终态，**不自动重投**回待领取队列。
+心跳与提交共用同一套判定顺序：**过期优先于归属，`attempt` 优先于归属**。
 
-过期回收有两条路径、同时生效：心跳路径上的被动判定，加上一个每进程每 5 秒跑一次的补充扫描器（周期硬编码、不做配置项），单条条件更新批量把过期行刷成 `expired`，多实例同时扫天然幂等、不需要分布式锁。`expired` 的行保留 `worker_id` / `claimed_at` / `lease_expires_at` 三列作为排查痕迹，所以「归属列非空 ⇔ 状态为 claimed」这条不变量自本轮起不再成立。
+1. 任务不存在 → 404。
+2. 状态不是 `claimed`（`pending` / `expired` / `exhausted`）→ 一律 410，不看 `worker_id` 与 `attempt`。`succeeded` / `failed` 只在请求 `attempt` 等于当前且 `worker_id` 一致时返回 200 幂等（仅 complete），其余一律 410。
+3. 仍是 `claimed` 但租约已到期 → 410，并在同一条条件更新里按 `attempt` 惰性翻成 `expired`（`attempt` 1..2）或 `exhausted`（`attempt = 3`）。
+4. 请求 `attempt` 小于当前 → 410（旧执行，租约已让给新的一次领取）。
+5. 请求 `attempt` 大于当前 → 409「执行编号冲突」。
+6. `attempt` 相等而 `worker_id` 不一致 → 409「任务不属于该 worker」。
+7. 通过后：heartbeat 续租 200；complete 再按 `task.executor` 跑结果校验器（不过 400 且整个事务回滚），通过后落终态并插结果行。
+
+`expired` **不是终态**：它回到可领取队列，立即可被任何 worker 重领，没有退避延迟。`exhausted` 才是终态，本轮不提供重置回 `pending` 的入口。
+
+过期回收有两条路径、同时生效：心跳路径上的被动判定，加上一个每进程每 5 秒跑一次的补充扫描器（周期硬编码、不做配置项），单条条件更新用 `CASE WHEN attempt >= 3 THEN 'exhausted' ELSE 'expired' END` 一步定死落点，多实例同时扫天然幂等、不需要分布式锁。`expired` / `exhausted` 的行保留 `worker_id` / `claimed_at` / `lease_expires_at` 三列作为排查痕迹，所以「归属列非空 ⇔ 状态为 claimed」这条不变量自续租轮起不再成立。
+
+`attempt` 的三条不变量（验收口径）：
+
+1. 一次成功领取对应一个唯一的 `attempt`（`attempt` 只会因成功领取而加一，且每次领取恰好加一）。
+2. 只有当前 `attempt` 的合法持有者（`worker_id` 也一致）能续租与首次提交。
+3. 已失效的 `attempt` 永远不能重新生效（永远 410，不改任何列、不写结果）。
 
 探针：
 

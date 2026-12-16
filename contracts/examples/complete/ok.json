@@ -1,5 +1,6 @@
 {
   "worker_id": "myhost-4242",
+  "attempt": 1,
   "status": "ok",
   "result": {
     "instance_id": "astropy__astropy-6938",

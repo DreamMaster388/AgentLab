@@ -46,7 +46,9 @@ class TaskClaimConcurrencyIntegrationTest {
 
     @BeforeEach
     void drainPendingTasks() {
-        jdbcTemplate.update("delete from task where status = 'pending'");
+        // 领取不定序、可领取队列含 pending 与 expired，两者都要清；
+        // 队列里必须只剩被测任务，否则「并发领到的是我造的那几条」这类断言会串到别的用例
+        jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
     }
 
     @Test
@@ -74,8 +76,6 @@ class TaskClaimConcurrencyIntegrationTest {
     @DisplayName("N 任务 N worker 并发：N 个 200、任务编号互不重复、库内无残留待领取")
     void manyTasksEachClaimedOnce() throws Exception {
         List<String> created = insertPendingTasks(WORKERS);
-        String oldestTaskId = created.get(0);
-
         List<ResponseEntity<Map>> responses = claimConcurrently(WORKERS);
 
         List<String> claimedTaskIds = responses.stream()
@@ -84,7 +84,7 @@ class TaskClaimConcurrencyIntegrationTest {
                 .toList();
         assertThat(claimedTaskIds).as("每个 worker 都领到").hasSize(WORKERS);
         assertThat(claimedTaskIds).as("没有重复分配").doesNotHaveDuplicates();
-        assertThat(claimedTaskIds).contains(oldestTaskId);
+        assertThat(claimedTaskIds).as("领取不定序，只要求全部被领走").containsExactlyInAnyOrderElementsOf(created);
 
         Integer pending = jdbcTemplate.queryForObject(
                 "select count(*) from task where status = 'pending'", Integer.class);
@@ -111,7 +111,9 @@ class TaskClaimConcurrencyIntegrationTest {
         assertThat(claimed).isEqualTo(WORKERS);
 
         Integer pending = jdbcTemplate.queryForObject(
-                "select count(*) from task where status = 'pending'", Integer.class);
+                "select count(*) from task where status = 'pending' and agent_config_id in "
+                        + "(select agent_config_id from agent_config where name like '并发-%')",
+                Integer.class);
         assertThat(pending).as("多余任务仍可被领取").isEqualTo(3);
         assertThat(created).hasSize(WORKERS + 3);
     }
@@ -131,8 +133,10 @@ class TaskClaimConcurrencyIntegrationTest {
         assertThat(judgeClaims).as("不匹配的 worker 不会领到任务").isZero();
 
         Integer pending = jdbcTemplate.queryForObject(
-                "select count(*) from task where status = 'pending'", Integer.class);
-        assertThat(pending).isZero();
+                "select count(*) from task where status = 'pending' and agent_config_id in "
+                        + "(select agent_config_id from agent_config where name like '并发-%')",
+                Integer.class);
+        assertThat(pending).as("本用例造的任务全部被领走").isZero();
     }
 
     // ---------- helpers ----------
@@ -185,8 +189,8 @@ class TaskClaimConcurrencyIntegrationTest {
     }
 
     /**
-     * 直接落库造 pending 任务。用递增的 created_at 保证队列顺序可预期：
-     * 先插入的那条一定更老，从而给 FIFO 断言一个独立于被测代码的事实来源。
+     * 直接落库造 pending 任务。领取不定序，created_at 只作为任务固有字段写入，
+     * 不再承担任何排序语义。
      */
     private List<String> insertPendingTasks(int count) {
         String configId = UUID.randomUUID().toString();

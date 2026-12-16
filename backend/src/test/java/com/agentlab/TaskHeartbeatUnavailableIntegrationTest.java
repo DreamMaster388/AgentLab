@@ -41,6 +41,7 @@ class TaskHeartbeatUnavailableIntegrationTest {
     void databaseUnavailableReturns503() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", "worker-db-down");
+        body.put("attempt", 1);
 
         ResponseEntity<Map> response = restTemplate.postForEntity(
                 "/api/tasks/some-task/heartbeat", body, Map.class);

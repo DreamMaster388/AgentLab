@@ -32,8 +32,8 @@ public class WorkerTaskHeartbeatController {
     @PostMapping("/{taskId}/heartbeat")
     public Map<String, Object> heartbeat(@PathVariable String taskId,
                                          @RequestBody(required = false) JsonNode body) {
-        String workerId = heartbeatValidator.validate(body);
-        int leaseSeconds = taskHeartbeatService.renew(taskId, workerId);
+        HeartbeatValidator.Heartbeat heartbeat = heartbeatValidator.validate(body);
+        int leaseSeconds = taskHeartbeatService.renew(taskId, heartbeat.workerId(), heartbeat.attempt());
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("lease_seconds", leaseSeconds);

@@ -46,16 +46,16 @@ class TaskClaimIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     /**
-     * 清空待领取行：领取按全局 FIFO 取最老一条，其它用例留下的 pending 行会让
-     * 「我建的那条被领到」这类断言失效。只删 pending，已领的行仍保留以便追溯。
+     * 清空可领取行：领取不定序，其它用例留下的 pending / expired 行会让
+     * 「我建的那条被领到」这类断言失效。已领与终态的行仍保留以便追溯。
      */
     @BeforeEach
     void drainPendingTasks() {
-        jdbcTemplate.update("delete from task where status = 'pending'");
+        jdbcTemplate.update("delete from task where status in ('pending', 'expired')");
     }
 
     @Test
-    @DisplayName("领取命中返回 200 与信封裸对象，五个键齐全且载荷原样透出")
+    @DisplayName("领取命中返回 200 与信封裸对象，六个键齐全且载荷原样透出")
     void claimReturnsEnvelope() {
         String configId = createConfig("领取信封");
         Map<String, Object> payload = examplePayload();
@@ -66,10 +66,11 @@ class TaskClaimIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> envelope = response.getBody();
         assertThat(envelope).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "lease_seconds");
+                "task_id", "agent_config_id", "executor", "payload", "attempt", "lease_seconds");
         assertThat(envelope.get("task_id")).isEqualTo(taskId);
         assertThat(envelope.get("agent_config_id")).isEqualTo(configId);
         assertThat(envelope.get("executor")).isEqualTo("swebench_generate");
+        assertThat(((Number) envelope.get("attempt")).intValue()).isEqualTo(1);
         assertThat(((Number) envelope.get("lease_seconds")).doubleValue()).isEqualTo(60.0);
 
         Map<String, Object> envelopePayload = (Map<String, Object>) envelope.get("payload");
@@ -87,11 +88,12 @@ class TaskClaimIntegrationTest {
                 .isEqualTo(HttpStatus.OK);
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
-                "select status, worker_id, claimed_at, lease_expires_at, "
+                "select status, attempt, worker_id, claimed_at, lease_expires_at, "
                         + "timestampdiff(microsecond, claimed_at, lease_expires_at) / 1000000 as lease_seconds "
                         + "from task where task_id = ?",
                 taskId);
         assertThat(row.get("status")).isEqualTo("claimed");
+        assertThat(((Number) row.get("attempt")).intValue()).isEqualTo(1);
         assertThat(row.get("worker_id")).isEqualTo("worker-clock");
         assertThat(row.get("claimed_at")).isNotNull();
         assertThat(row.get("lease_expires_at")).isNotNull();

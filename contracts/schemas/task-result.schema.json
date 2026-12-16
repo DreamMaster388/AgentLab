@@ -2,11 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://agentlab.local/schemas/task-result.schema.json",
   "title": "TaskResultSubmission",
-  "description": "执行结果：worker 执行完毕后交回平台的单实例结果。对应 `POST /api/tasks/{task_id}/complete` 的请求体。顶层只有三个协议键：`worker_id`、`status` 与执行器产出的 `result` 子对象。平台在协议层只要求 `result` 是 JSON 对象，不列举也不解释其中的键——具体字段由该任务执行器的结果校验器决定，不在本契约的约束范围；平台按路径里的 `task_id` 关联任务与 `agent_config_id`，因此本结构不再重复回显这两个值。",
+  "description": "执行结果：worker 执行完毕后交回平台的单实例结果。对应 `POST /api/tasks/{task_id}/complete` 的请求体。顶层只有四个协议键：`worker_id`、`attempt`、`status` 与执行器产出的 `result` 子对象。平台在协议层只要求 `result` 是 JSON 对象，不列举也不解释其中的键——具体字段由该任务执行器的结果校验器决定，不在本契约的约束范围；平台按路径里的 `task_id` 关联任务与 `agent_config_id`，因此本结构不再重复回显这两个值。",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "worker_id",
+    "attempt",
     "status",
     "result"
   ],
@@ -16,6 +17,11 @@
       "minLength": 1,
       "maxLength": 128,
       "description": "回传结果的 worker 身份，必须与领取该任务时的 `worker_id` 一致，否则平台按 409 拒绝。"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "本次执行拿到的尝试编号，来自任务信封的 `attempt`，必须原样回传。与库里的当前 `attempt` 不等时：请求值更小（旧执行）按 410 拒绝且不写结果，更大按 409「执行编号冲突」拒绝。已完成任务的幂等 200 同样要求它与 `worker_id` 都对得上。"
     },
     "status": {
       "type": "string",

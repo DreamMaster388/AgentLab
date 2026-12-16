@@ -4,39 +4,41 @@
 
 ## 任务（task）
 
-平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`executor`、`payload`、`status`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，粒度为单个 `instance_id`；`instance_id` 只在 `payload` 里。
+平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，粒度为单个 `instance_id`；`instance_id` 只在 `payload` 里。
 
 `task_id` 与 `instance_id` 不可互相推导：前者是平台侧的任务编号，后者是数据集里的实例编号。
 
 需要强调「库里的行」而不是「下发给 worker 的形状」时，用「任务记录」；下发给 worker 的形状用「任务信封」。
 
-避免使用：job、作业项、批次（指代单实例时）。
+避免使用：job、作业项、批次（指代单实例时）、attempt_id（需求口头的说法，字段与契约一律用 `attempt`）。
 
 ## 任务记录（task record）
 
-与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的七个固有字段（`task_id`、`agent_config_id`、`executor`、`payload`、`status`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。
+与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的八个固有字段（`task_id`、`agent_config_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
 
 避免使用：任务实体、任务行。
 
 ## 任务信封（task envelope）
 
-`POST /api/tasks/claim` 命中任务时返回的 200 响应体，结构由 `schemas/task-envelope.schema.json` 定义。信封由任务记录的 `task_id`、`agent_config_id`、`executor`、`payload` 加上 claim 时授予的 `lease_seconds` 组成；`lease_seconds` 不存任务表，因为它是领取时的租约参数，不是任务固有属性。信封是自包含的：worker 拿到即可执行，不需要回查平台。
+`POST /api/tasks/claim` 命中任务时返回的 200 响应体，结构由 `schemas/task-envelope.schema.json` 定义。信封由任务记录的 `task_id`、`agent_config_id`、`executor`、`payload`、`attempt` 加上 claim 时授予的 `lease_seconds` 组成；`lease_seconds` 不存任务表，因为它是领取时的租约参数，不是任务固有属性。`attempt` 是本次领取授予的编号，worker 在 heartbeat 与 complete 请求体里原样回传；尝试上限不下发。信封是自包含的：worker 拿到即可执行，不需要回查平台。
 
 避免使用：任务体、任务消息（会与消息队列的 message 混淆）。
 
-## 待领取队列（pending queue）
+## 可领取队列（claimable queue）
 
-`task` 表中 `status = 'pending'` 的行。claim 按 `created_at` 升序、`task_id` 升序（全局 FIFO，不按执行器分组）取最老的一条，不引入独立队列表或消息中间件。
+`task` 表中 `status IN ('pending', 'expired')` 的行。claim **不定序**：只看状态与 `executor` 匹配，`LIMIT 1` 取到哪条算哪条，不按 `created_at` 排序、不做 FIFO、不设过期重领的退避延迟，也不引入独立队列表或消息中间件。可领取性由状态承载：`expired` 的行 `attempt` 恒小于上限（见「尝试编号」），因此一定还能再被领一次。
 
-避免使用：任务池、消息队列（会与 MQ 混淆）。
+避免使用：待领取队列、pending queue（会让人以为只含 `pending`）、任务池、消息队列（会与 MQ 混淆）。
 
 ## 领取（claim）
 
-worker 用 `POST /api/tasks/claim` 上报能力、从待领取队列里取走一条任务的完整动作：选中一条 `pending` 行、把它改成 `claimed` 并写入 `worker_id` / `claimed_at` / `lease_expires_at`，返回任务信封。选取与状态更新在同一个短事务内完成，选取语句带 `FOR UPDATE SKIP LOCKED` 且只取主键，因此并发领取时一条任务最多被分配一次。
+worker 用 `POST /api/tasks/claim` 上报能力、从可领取队列里取走一条任务的完整动作：选中一条 `pending` 或 `expired` 行、把它改成 `claimed`、把 `attempt` 加一、并写入 `worker_id` / `claimed_at` / `lease_expires_at`，返回任务信封。选取与状态更新在同一个短事务内完成，选取语句带 `FOR UPDATE SKIP LOCKED` 且只取主键，因此并发领取时一条任务最多被分配一次。一次成功领取对应一个唯一的新 `attempt`；`pending` 行为 0，首次领取得 1，每次重领再加一。
+
+领取不挑 `worker_id`：`expired` 行对上一次领它的那个 worker 同样可领，反复崩溃的同一 worker 会自己把任务烧到 `exhausted`。
 
 选取只取主键、再在同一事务内按主键回读整行：一次取全列会让执行计划退化，`SKIP LOCKED` 的跳过能力随之失效。改领取 SQL 时必须保证计划显示 `Using index`。
 
-「领取」是一次请求的结果；「待领取队列」是这些行的集合；下发出去的形状叫「任务信封」。长轮询也属于领取的一部分，它只影响「什么时候再试一次」，不影响一次领取的原子性。
+「领取」是一次请求的结果；「可领取队列」是这些行的集合；下发出去的形状叫「任务信封」。长轮询也属于领取的一部分，它只影响「什么时候再试一次」，不影响一次领取的原子性。领取不再定序，队列索引是 `(status, executor)`，不带时间列。
 
 避免使用：领取任务接口、抢任务（后者暗示失败方要重试，claim 的做法是跳过被锁行）。
 
@@ -50,9 +52,29 @@ worker 用 `POST /api/tasks/claim` 上报能力、从待领取队列里取走一
 
 ## 任务状态（task status）
 
-`task.status` 的取值：`pending` / `claimed` / `succeeded` / `failed` / `expired`，与 `contracts/openapi.yaml` 的任务生命周期一致。任务创建只产生 `pending`，领取写入 `claimed`，租约到期写入 `expired`（见「过期回收」）；`succeeded` / `failed` 由 complete 轮写入，取值对应请求体 `status` 的 `ok` / `error`。成功与失败是任务级事实，不另在结果表存一份。
+`task.status` 的取值：`pending` / `claimed` / `expired` / `succeeded` / `failed` / `exhausted`，与 `contracts/openapi.yaml` 的任务生命周期一致。
 
-避免使用：任务阶段、任务结果（结果另有「执行结果」）。
+- `pending`：等待首次领取，`attempt = 0`，归属三列全空。
+- `claimed`：正在执行、租约有效，`attempt` 是本次领取授予的那个编号（1..3）。
+- `expired`：租约到期、等待重领，只可能是 `attempt` 1 或 2——`attempt = 3` 的到期直接落 `exhausted`，所以 `expired` 永远意味着「还能再领一次」。
+- `succeeded` / `failed`：由 worker 的 complete 写入，取值对应请求体 `status` 的 `ok` / `error`。`failed` **只**来自 worker 提交，不复用于「尝试耗尽」。
+- `exhausted`：终态，最后一次尝试（`attempt = 3`）的租约到期且没人提交结果。只有到期回收路径写它，写入即终态，本轮不提供重置回 `pending` 的入口。
+
+可领 / 可续租 / 可首次提交 / 可幂等提交的完整矩阵见 README 的状态表；`exhausted` 四项全否，回报 410。成功与失败是任务级事实，不另在结果表存一份。
+
+避免使用：任务阶段、任务结果（结果另有「执行结果」）、尝试耗尽失败（会与 `failed` 混淆）。
+
+## 尝试编号（attempt）
+
+`task.attempt` 列，整数，硬编码上界 3（`MAX_ATTEMPTS = 3`，不做配置项）。它是「这条任务已经被领取了几次」的计数器，也是区分同一任务不同执行者的唯一凭据：一次成功领取对应一个唯一的新 `attempt`，`attempt` 在下一次领取前不变、被取代后永不回到当前值。
+
+- 任务创建时 `attempt = 0`（`pending`）；每次 claim 加一（`pending → claimed` 得 1，`expired → claimed` 得 2、3）。
+- 数据库约束写死对应关系：`pending` ⇔ 0；`claimed` / `succeeded` / `failed` 要求 1..3；`expired` 要求 1..2；`exhausted` 要求 3。归属三列的非空规则对 `exhausted` 沿用（必须非空）。
+- **不保留逐次尝试的历史**：一任务只有一行，重领时覆盖 `worker_id` / `claimed_at` / `lease_expires_at`，旧那次尝试的归属不留档、不可查。
+- heartbeat 与 complete 请求体各必须有 `attempt`（整数、≥1，缺失 / 非整数 / 小于 1 一律 400），它与 `worker_id` 一起参与判定：`attempt` 小于当前 → 410（旧执行，结果丢弃）；大于当前 → 409（执行编号冲突）；等于当前才继续比归属与租约。`succeeded` / `failed` 的幂等 200 也要求 `attempt` 等于当前。
+- 任务信封下发 `attempt`（本次领取授予的编号），不下发上限。
+
+避免使用：attempt_id（需求口头的说法，实现与契约一律用 `attempt`）、尝试次数上限、重试次数。
 
 ## 能力（capability）
 
@@ -82,7 +104,7 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 执行结果（task result）
 
-worker 执行完毕后交回平台的单实例结果，即 complete 请求体，结构由 `schemas/task-result.schema.json` 定义。请求体顶层只有三个键：`worker_id`、`status`、`result`；执行器产出的全部字段收在「结果体」`result` 里，平台不列举、不解释其中的键。
+worker 执行完毕后交回平台的单实例结果，即 complete 请求体，结构由 `schemas/task-result.schema.json` 定义。请求体顶层只有四个键：`worker_id`、`attempt`、`status`、`result`；执行器产出的全部字段收在「结果体」`result` 里，平台不列举、不解释其中的键。
 
 `status` 仍是 `ok` / `error` 二值，且只有这一处来源：`ok` 落任务终态 `succeeded`、`error` 落 `failed`。`status = error` 的提交与 `ok` 走同一条路径，同样要过执行器的结果校验器。
 
@@ -90,7 +112,7 @@ worker 执行完毕后交回平台的单实例结果，即 complete 请求体，
 
 `result` 列是 MySQL `JSON` 类型，读回时语义等价但键顺序、空白可能被规范化，重复键只留一个——平台不承诺字节级原样回显。
 
-判定顺序固定：公共协议校验 400 最先；锁 `task` 行后行不存在 404；不是 `claimed` 一律 410（含 `pending`，不看 `worker_id`）；仍 `claimed` 但租约到期一律 410 并惰性刷成 `expired`；`worker_id` 不一致 409；已完成且 `worker_id` 一致返回 200 且库里任何行都不动（连 `updated_at` 也不变），不比对请求体内容、也不跑结果校验器；首次提交按 `task.executor` 取结果校验器，校验不过 400 且整个事务回滚（任务状态不变、不落结果行）；通过后落终态并插结果行。幂等只依赖 `task` 行的状态与 `worker_id`，因此服务重启后仍成立。
+判定顺序固定：公共协议校验 400 最先；锁 `task` 行后行不存在 404；不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在请求 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）；仍 `claimed` 但租约到期一律 410 并按「到期回收」规则惰性刷成 `expired` 或 `exhausted`；请求 `attempt` 小于当前 → 410，大于当前 → 409「执行编号冲突」；`attempt` 相等但 `worker_id` 不一致 409「任务不属于该 worker」；首次提交按 `task.executor` 取结果校验器，校验不过 400 且整个事务回滚（任务状态不变、不落结果行）；通过后落终态并插结果行。幂等依赖 `task` 行的状态、`worker_id` 与当前 `attempt`，因此服务重启后仍成立。
 
 并发控制与心跳一致：同一事务 `SELECT ... FOR UPDATE` 锁住 `task` 行再判定与写入，与过期扫描器天然串行化；死锁重试 3 次耗尽、或数据库不可用，整个事务回滚并返回 503。
 
@@ -112,25 +134,30 @@ worker 执行完毕后交回平台的单实例结果，即 complete 请求体，
 
 `lease_seconds` 不落库：它始终取当下的配置值，不是任务固有属性。**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，库里的两列推不出当前租约时长，别再用「两列之差」反推或断言租约参数。
 
-租约到期即任务进入终态 `expired`（见「过期回收」）；`expired` **不自动重投**回待领取队列，是否重新入队由平台后续决定。
+租约到期即按「过期回收」的规则翻成 `expired`（还能再领一次）或 `exhausted`（尝试耗尽，终态）；`expired` 行回到可领取队列，立即可被任何 worker 重领（对上一次领它的 worker 同样开放），没有退避延迟。
 
 避免使用：超时（会与 worker 本地的 `task_timeout` 混淆）、锁定。
 
 ## 心跳（heartbeat）
 
-worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求体只有 `{"worker_id": ...}`（严格校验，未知字段 / 缺失 / 空串 400），响应只有 `{"lease_seconds": ...}`。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
+worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求体只有 `{"worker_id": ..., "attempt": ...}`（严格校验，未知字段 / 缺失 / 空串 / `attempt` 非整数或小于 1 一律 400），响应只有 `{"lease_seconds": ...}`。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
 
-心跳的判定顺序固定：行不存在 404；不是 `claimed`（`expired` / `succeeded` / `failed`）一律 410，不看 `worker_id`；仍是 `claimed` 但 `lease_expires_at` 已过期一律 410，并在同一条条件 UPDATE 里顺手把该行刷成 `expired`；`claimed`、未过期、`worker_id` 不一致才 409。即**过期优先于归属**：一个已过期的任务对任何 worker 都是 410，而不是「别人的任务」的 409。数据库不可用统一 503。
+心跳的判定顺序固定：行不存在 404；不是 `claimed`（`expired` / `succeeded` / `failed` / `exhausted` / `pending`）一律 410，不看 `worker_id`；仍是 `claimed` 但 `lease_expires_at` 已过期一律 410，并按「到期回收」规则惰性刷成 `expired` 或 `exhausted`；请求 `attempt` 小于当前 → 410（旧执行，租约已让给新 attempt）；`attempt` 大于当前 → 409「执行编号冲突」；`attempt` 相等且 `worker_id` 不一致 → 409「任务不属于该 worker」；只有 `attempt` 与 `worker_id` 都对且未过期才续租 200。过期仍优先于归属，但归属判定现在要 `attempt` 与 `worker_id` 两项都对。数据库不可用统一 503。
 
 避免使用：进度上报、保活。
 
 ## 过期回收（lease expiry）
 
-租约到期的任务由 `claimed` 翻成终态 `expired`，写这条状态转换的路径有两条，同时生效：心跳路径上的被动判定（见「心跳」），以及每进程一个的补充扫描器——周期硬编码 5 秒，每次执行一条条件 UPDATE（`status = 'claimed' AND lease_expires_at <= NOW(3)`），天然多实例安全，不加分布式锁。两条路径写的是同一个状态，谁先到都等价。
+租约到期的 `claimed` 行按 `attempt` 一次定死落点，写这条转换的路径有两条，同时生效：心跳路径上的被动判定（见「心跳」），以及每进程一个的补充扫描器——周期硬编码 5 秒，每次执行一条条件 UPDATE，天然多实例安全，不加分布式锁。
 
-`expired` 的行**保留** `worker_id` / `claimed_at` / `lease_expires_at` 三列作为归属痕迹（数据库 CHECK 按此放宽：`claimed`、`expired`、`succeeded`、`failed` 要求三列非空，`pending` 要求三列全空）。不写「已过期但仍保留 `claimed` 状态」的行：过期是可被数据库观察到的状态，不是读者脑子里的判断。
+- `attempt < 3`：落 `expired`，行回到可领取队列，等待下一次领取。
+- `attempt = 3`：落 `exhausted`（终态，不可领、不可续租、不可提交，一律 410）。
 
-避免使用：超时回收、失效清理、租约释放。
+两条路径写的是同一个结果，谁先到都等价。**`expired` 行 `attempt` 只可能是 1 或 2**：到期回收条件 UPDATE 用 `CASE WHEN attempt >= 3 THEN 'exhausted' ELSE 'expired' END` 一步决定，不先写 `expired` 再转 `exhausted`，因此不存在「已耗尽却仍可领」的窗口。
+
+`expired` 与 `exhausted` 的行**保留** `worker_id` / `claimed_at` / `lease_expires_at` 三列（数据库 CHECK：`claimed`、`expired`、`succeeded`、`failed`、`exhausted` 三列非空，`pending` 三列全空）。重领时这三列被新一次的领取覆盖，旧归属不留档。不写「已过期但仍保留 `claimed` 状态」的行：过期是可被数据库观察到的状态，不是读者脑子里的判断。
+
+避免使用：超时回收、失效清理、租约释放、重投（本轮是「回到可领取队列」，不是重新入队一条新行）。
 
 ## agent 配置（agent config）
 
@@ -158,7 +185,7 @@ agent 配置面向人和管理端前端的输出形状：`agent_config_id`、`na
 
 ## 任务管理视图（task admin view）
 
-任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`created_at`、`updated_at`；详情再加 `payload`。不含 `agent_config_name`，也不含 `lease_seconds`。
+任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。不含 `agent_config_name`，也不含 `lease_seconds`。
 
 避免使用：任务详情（列表也叫详情时）、任务视图（会与任务信封混淆）。
 
@@ -172,7 +199,7 @@ agent 配置面向 worker 的输出形状：只有 `agent_config_id` 与 `config
 
 ## 结果视图（task result view）
 
-执行结果面向管理端的输出形状，挂在 `GET /api/admin/tasks/{task_id}/result` 下，响应包 `ApiResult`。字段集等于 `task_result` 表的三列：`task_id`、`result`、`completed_at`，其中 `result` 原样回显。不按执行器分强类型视图，也不定义执行器专属字段。不含 `status`（看任务管理视图里的 `task.status`），不含 `worker_id`（看任务管理视图的归属）。任务不存在、或任务存在但尚未完成（`pending` / `claimed` / `expired`）一律 404「任务结果不存在」。
+执行结果面向管理端的输出形状，挂在 `GET /api/admin/tasks/{task_id}/result` 下，响应包 `ApiResult`。字段集等于 `task_result` 表的三列：`task_id`、`result`、`completed_at`，其中 `result` 原样回显。不按执行器分强类型视图，也不定义执行器专属字段。不含 `status`（看任务管理视图里的 `task.status`），不含 `worker_id`（看任务管理视图的归属）。任务不存在、或任务存在但尚未完成（`pending` / `claimed` / `expired` / `exhausted`）一律 404「任务结果不存在」。
 
 结果视图不并进任务管理视图：详情保持只带 `payload`，结果要单独一次请求，避免给每一条任务详情都背上一份结果体。
 
@@ -188,7 +215,9 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 ## 本轮范围（this round）
 
-结果回传的交付范围（本次重构后）：worker 在有效租约内用 `POST /api/tasks/{task_id}/complete` 交回请求体 `{worker_id, status, result}`，平台在一个事务里校验归属与租约、按 `task.executor` 取结果校验器校验结果体、把 `task.status` 落成 `succeeded` / `failed`、把 `result` 原样插入 `task_result` 表（三列）；重复提交按 `worker_id` 幂等（200 且不改库、不跑结果校验器），其他 worker 409，过期或非 `claimed` 410（过期顺手惰性刷成 `expired`），结果校验器不通过按该子类的判断 400 且整个事务回滚，执行器没有对应校验器 500，数据库异常整个事务回滚 503；管理端用 `GET /api/admin/tasks/{task_id}/result` 查看结果视图。本轮只实现 `swebench_generate` 的结果校验器（仅校验 `instance_id`）。明确不在本轮：租约到期自动重投、判分自动入队、前端页面、任务取消/删除、worker 注册、能力缓存与限流；MyCode 的 worker 代码不改；任务载荷校验不并入结果校验器。
+本轮交付 **attempt 与 exhausted 重新入队**：`task` 表新增 `attempt` 列（`pending` 为 0、领取加一、硬编码上限 3）；`expired` 行回到可领取队列并可被任何 worker 重领，重领时覆盖归属三列并把 `attempt` 加一；租约到期且 `attempt = 3` 的行落终态 `exhausted`；heartbeat 与 complete 请求体新增必填 `attempt`，两张判定表按「`attempt` 小于当前 410 / 大于当前 409「执行编号冲突」/ 相等再比 `worker_id` 与租约」执行，409 文案拆成「任务不属于该 worker」与「执行编号冲突」；任务信封与任务管理视图都加 `attempt`，管理端 status 取值加 `exhausted`；V7 迁移重建 `task` 队列表与 CHECK（`expired` 只允许 `attempt` 1..2，`exhausted` 要求 3），队列索引改为 `(status, executor)`，领取不再 `ORDER BY`。明确不在本轮：`exhausted` / `failed` 的人工重推（重置回 `pending`）、尝试历史表、`task_result` 记录 `attempt`、同一 worker 的领取回避、重领退避延迟、判分自动入队、前端页面、worker 注册；MyCode 的 worker 代码不改（worker 需自行补上 `attempt` 的回传）。
+
+上一轮（结果回传重构）已交付：`POST /api/tasks/{task_id}/complete` 四键请求体（现为 `worker_id` / `attempt` / `status` / `result`）、三列 `task_result` 表、按 `executor` 分派的结果校验器，以及 `GET /api/admin/tasks/{task_id}/result`。
 
 上一轮（任务完成）已交付：`POST /api/tasks/{task_id}/complete`、独立的 `task_result` 表、`GET /api/admin/tasks/{task_id}/result`；其中的单层结果协议、九列强类型结果表与服务内 `instance_id` 比对分支已被本次重构取代。
 

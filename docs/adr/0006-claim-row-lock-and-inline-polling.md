@@ -1,6 +1,6 @@
 # 0006 领取用行锁短事务，长轮询用请求内扫描循环
 
-- 状态：已接受（2026-12-14）
+- 状态：已接受（2026-12-14）；「按 `created_at, task_id` 全局 FIFO」与索引 `(status, executor, created_at)` 已被 ADR 0010 取代（领取不定序，队列索引 `(status, executor)`），其余条款（短事务行锁、只取主键、请求内长轮询）继续有效
 
 `POST /api/tasks/claim` 的领取实现分两部分定死。并发侧：每次扫描尝试是一个独立的短事务，事务里只有三句——`SELECT task_id FROM task WHERE status = 'pending' AND executor IN (...) ORDER BY created_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED`，按主键回读整行，随后 `UPDATE task SET status = 'claimed', worker_id = ?, claimed_at = NOW(3), lease_expires_at = DATE_ADD(NOW(3), INTERVAL ? SECOND) WHERE task_id = ? AND status = 'pending'`；提交后才构造任务信封返回。选取语句**只取主键**：把 `payload` 一起放进这条语句时执行计划会从「覆盖索引」退化为「索引扫描 + 主键回表」，`SKIP LOCKED` 在回表路径上只跳过第一条被锁的行就停止，实测 8 个并发线程里只有 1 个能领到、其余拿 204；只取主键时计划是 `Using index`，被锁的行能被正确跳过。长轮询侧：请求内循环，`t = 0` 先试一次，失败则等待固定 5s（硬编码常量，不做配置项）再试，直到 `wait_seconds` 用尽返回 204；`wait_seconds = 0` 只试一次。没有任何后台扫描线程，也没有入队通知。
 

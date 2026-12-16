@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 01 任务表结构：七列、主键、外键、队列/列表索引、状态与执行器的 CHECK。
+ * 01 任务表结构：十一列（含领取归属三列与 {@code attempt}）、主键、外键、队列/列表索引、
+ * 状态与执行器的 CHECK。
  *
  * <p>真实 MySQL 容器 + 真实 Flyway 迁移，表结构直接查 information_schema，
  * 不经过实体或 mapper。
@@ -56,9 +57,14 @@ class TaskSchemaIntegrationTest {
     void taskColumnsMatchSpec() {
         Map<String, Map<String, Object>> columns = columnsOf("task");
 
-        assertThat(columns).hasSize(10);
-        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at");
+        assertThat(columns).hasSize(11);
+        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt");
         assertThat(columns).doesNotContainKey("lease_seconds");
+
+        Map<String, Object> attempt = columns.get("attempt");
+        assertThat(String.valueOf(attempt.get("column_type"))).isEqualTo("int");
+        assertThat(String.valueOf(attempt.get("is_nullable"))).isEqualTo("NO");
+        assertThat(String.valueOf(attempt.get("column_default"))).isEqualTo("0");
 
         Map<String, Object> id = columns.get("task_id");
         assertThat(id).as("主键列存在").isNotNull();
@@ -87,13 +93,13 @@ class TaskSchemaIntegrationTest {
     }
 
     @Test
-    @DisplayName("队列索引是 (status, executor, created_at)，列表索引是 created_at")
+    @DisplayName("队列索引是 (status, executor)，列表索引是 created_at")
     void queueAndListIndexesExist() {
         Map<String, List<String>> indexes = indexesOf("task");
 
         assertThat(indexes.get("idx_task_queue"))
-                .as("队列索引按状态、执行器、创建时间排序")
-                .containsExactly("status", "executor", "created_at");
+                .as("领取不定序，队列索引只有状态与执行器两列")
+                .containsExactly("status", "executor");
         assertThat(indexes.get("idx_task_created_at")).containsExactly("created_at");
     }
 
@@ -135,7 +141,7 @@ class TaskSchemaIntegrationTest {
                 .map(row -> String.valueOf(row.get("check_clause")))
                 .reduce("", (a, b) -> a + " " + b);
         assertThat(clauses).contains("pending").contains("claimed").contains("succeeded")
-                .contains("failed").contains("expired");
+                .contains("failed").contains("expired").contains("exhausted");
         assertThat(clauses).contains("swebench_generate").contains("swebench_judge");
     }
 

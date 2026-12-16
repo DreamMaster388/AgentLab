@@ -43,6 +43,7 @@ class TaskHeartbeatConfiguredLeaseIntegrationTest {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("worker_id", "worker-config");
+        body.put("attempt", 1);
         ResponseEntity<Map> response = restTemplate.postForEntity(
                 "/api/tasks/" + taskId + "/heartbeat", body, Map.class);
 
@@ -71,9 +72,9 @@ class TaskHeartbeatConfiguredLeaseIntegrationTest {
 
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, "
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
                         + "worker_id, claimed_at, lease_expires_at) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, now(3), "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval 60 second))",
                 taskId, configId, workerId);
         return taskId;
