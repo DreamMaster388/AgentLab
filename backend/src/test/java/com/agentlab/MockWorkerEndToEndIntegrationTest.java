@@ -63,6 +63,10 @@ class MockWorkerEndToEndIntegrationTest {
             jdbcTemplate.update("delete from task_result where task_id in "
                     + "(select task_id from (select task_id from task where dataset_id = ?) t)",
                     createdDatasetId);
+            // 判分任务通过 source_task_id 引用生成任务，先删判分任务再删剩余任务
+            jdbcTemplate.update(
+                    "delete from task where source_task_id is not null and dataset_id = ?",
+                    createdDatasetId);
             jdbcTemplate.update("delete from task where dataset_id = ?", createdDatasetId);
             jdbcTemplate.update("delete from dataset_instance where dataset_id = ?", createdDatasetId);
             jdbcTemplate.update("delete from dataset where id = ?", createdDatasetId);

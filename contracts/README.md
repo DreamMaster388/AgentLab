@@ -35,7 +35,7 @@
 
 - 字段命名统一 **snake_case**。
 - 任务端点**不使用**后端内部的 `{code, message, data}` 包装，成功响应 body 就是 schema 对象本身。worker 侧现有客户端按顶层对象解析，包装一层就会解析失败。
-- 一个任务 = 一个 SWE-bench 实例。`task_id` 是平台生成的 UUID；`dataset_id` + `instance_id` 指向数据集实例表里的一行，载荷取自它的 `data`。payload 是写入时快照（16 字段原始样本，不含金标 `patch`），claim/complete 不回查实例表。
+- 一个任务 = 一个 SWE-bench 实例。`task_id` 是平台生成的 UUID；`dataset_id` + `instance_id` 指向数据集实例表里的一行，载荷取自它的 `data`。payload 是写入时快照（16 字段原始样本，不含金标 `patch`），claim 不回查实例表，complete 仅在生成任务 `ok` 自动入队判分任务时按 `(dataset_id, instance_id)` 回查一次。
 - 信封自包含：worker 拿到信封即可执行，不需回查平台。`agent_config_id` 需要解析时走 `/api/agent-configs/{id}`；判分任务该字段为 `null`（不读配置），键仍出现。
 - `source_task_id` 是平台内部溯源字段，**不进信封**；它只出现在管理端任务视图与数据库里（判分任务指向来源生成任务，生成任务为空）。
 - `status` 只有一处来源，就在 complete 请求体顶层；`ok` 落任务终态 `succeeded`、`error` 落 `failed`。

@@ -3,6 +3,9 @@
 -- 旧行没有数据集关联、载荷也缺字段（16 字段变更前），开发阶段不留兼容：
 -- 先删结果再删任务（外键 RESTRICT 要求如此），再加非空列。
 DELETE FROM task_result;
+-- 判分任务通过 source_task_id 引用生成任务，自引用外键 RESTRICT 要求先删判分任务，
+-- 再删其余生成任务；否则删除生成任务时会撞上仍指向它的判分任务。
+DELETE FROM task WHERE source_task_id IS NOT NULL;
 DELETE FROM task;
 
 ALTER TABLE task

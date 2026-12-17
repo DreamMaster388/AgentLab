@@ -4,7 +4,7 @@
 
 ## 任务（task）
 
-平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，粒度为单个 `instance_id`；`instance_id` 只在 `payload` 里。生成任务与判分任务是两条独立的 Task 行，各自持有自己的租约、`attempt`、worker 归属与执行结果。
+平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，`dataset_id` + `instance_id` 指向 `dataset_instance` 的一行（载荷里的 `instance_id` 与任务列一致）。生成任务与判分任务是两条独立的 Task 行，各自持有自己的租约、`attempt`、worker 归属与执行结果。
 
 `task_id` 与 `instance_id` 不可互相推导：前者是平台侧的任务编号，后者是数据集里的实例编号。
 
@@ -14,7 +14,7 @@
 
 ## 任务记录（task record）
 
-与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的九个固有字段（`task_id`、`agent_config_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
+与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的十一个固有字段（`task_id`、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
 
 避免使用：任务实体、任务行。
 
@@ -100,7 +100,7 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 判分任务（judge task）
 
-`executor = swebench_judge` 的 `task` 行，来源是某个生成任务的 `status = ok` 提交。它**只由平台自动创建**，没有任何主动创建入口（管理端 `POST /api/admin/tasks` 仍固定 `swebench_generate`）。判分任务是独立的一条任务行：自己的 `task_id`、`source_task_id`、`payload`（九字段）、`status`、`attempt`、租约、worker 归属与 `task_result` 行，与来源生成任务互不共享，走同一套 claim / heartbeat / complete 机制。
+`executor = swebench_judge` 的 `task` 行，来源是某个生成任务的 `status = ok` 提交。它**只由平台自动创建**，没有任何主动创建入口（管理端 `POST /api/admin/tasks` 仍固定 `swebench_generate`）。判分任务是独立的一条任务行：自己的 `task_id`、`source_task_id`、`payload`（17 字段）、`status`、`attempt`、租约、worker 归属与 `task_result` 行，与来源生成任务互不共享，走同一套 claim / heartbeat / complete 机制；`dataset_id` 与 `instance_id` 和来源生成任务相同。
 
 `task.agent_config_id` 在判分任务上为 `null`（判分不读配置）；`task.source_task_id` 指向来源生成任务（自引用外键 `ON DELETE RESTRICT`），生成任务自身该列为 `null`。数据库约束把这条不变量卡死：`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`，且 `UNIQUE(source_task_id)` 保证一个生成任务至多一个判分任务。
 
@@ -112,7 +112,7 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 来源生成任务（source task）
 
-判分任务 `source_task_id` 指向的那条 `swebench_generate` 任务。它不是第二个实体，只是同一张表里被引用的一行；生成任务本身 `source_task_id` 为 `null`。判分任务的载荷来自它：生成载荷八字段原样 + 从结果体拷入的 `model_patch`。
+判分任务 `source_task_id` 指向的那条 `swebench_generate` 任务。它不是第二个实体，只是同一张表里被引用的一行；生成任务本身 `source_task_id` 为 `null`。判分任务的载荷来自同一数据集实例：按任务的 `(dataset_id, instance_id)` 再读一次 `dataset_instance.data`，把它的 16 字段原始样本加上从结果体 `result.model_patch` 取得的 `model_patch`。
 
 `source_task_id` 不进任务信封（平台内部溯源字段），只出现在管理端任务管理视图与数据库里。
 
@@ -120,11 +120,11 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 载荷（payload）
 
-任务记录与任务信封里承载实例数据的字段，形状按 `executor` 区分，两份都严格校验、拒绝未知字段。
+任务记录与任务信封里承载实例数据的字段，形状按 `executor` 区分，两份都严格校验、拒绝未知字段。载荷由平台从 `dataset_instance.data` 解析而来，不是调用方手写的输入。
 
-`swebench_generate` 的载荷是 SWE-bench 实例的最小运行集：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`test_files`、`FAIL_TO_PASS`、`PASS_TO_PASS`，八个字段必填（`SwebenchPayloadValidator`）。不含 gold `patch` 字段：那是标准答案，下发即泄漏。`test_patch` 允许空串，`test_files` 允许空数组，因为部分数据集记录没有该字段。
+`swebench_generate` 的载荷是 SWE-bench 实例的完整记录（16 字段）：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`FAIL_TO_PASS`、`PASS_TO_PASS`、`repo`、`version`、`log_parser`、`eval_type`、`base_commit`、`environment_setup_commit`、`created_at`、`difficulty`、`hints_text`（`SwebenchPayloadValidator`）。不含 gold `patch` 字段：那是标准答案，下发即泄漏；也不含 `test_files`。`test_patch`、`hints_text`、`difficulty` 允许空串，`FAIL_TO_PASS`、`PASS_TO_PASS` 允许空数组（元素必须是非空字符串），其余字符串字段非空。
 
-`swebench_judge` 的载荷是上述八个字段**原样**加上第九个字段 `model_patch`（字符串、允许空串），由 `SwebenchJudgePayloadValidator` 校验。`model_patch` 从来源生成任务的结果体 `result.model_patch` 拷入，判分信封自包含，worker 不必回查平台；生成载荷的其余字段（`image` / `eval_script` / `problem_statement` / `test_patch` / `test_files` / `FAIL_TO_PASS` / `PASS_TO_PASS` / `instance_id`）不动、不重算、不新增环境字段。
+`swebench_judge` 的载荷是与生成载荷同形的 16 字段加上第 17 个字段 `model_patch`（字符串、允许空串），由 `SwebenchJudgePayloadValidator` 校验。`model_patch` 从来源生成任务的结果体 `result.model_patch` 取得，其余 16 字段按任务的 `(dataset_id, instance_id)` 从 `dataset_instance` 重读解析、不依赖生成任务载荷的副本；判分信封自包含，worker 不必回查平台。
 
 通过后原样存进 `task.payload` 的 JSON 列，不裁剪键、不做归一化。
 
@@ -220,7 +220,7 @@ agent 配置面向人和管理端前端的输出形状：`agent_config_id`、`na
 
 ## 任务管理视图（task admin view）
 
-任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。判分任务的 `agent_config_id` 为 `null`，`source_task_id` 指向来源生成任务的编号；生成任务的 `source_task_id` 为 `null`。列表不分执行器过滤，生成与判分任务一同返回。不含 `agent_config_name`，也不含 `lease_seconds`。
+任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。判分任务的 `agent_config_id` 为 `null`，`source_task_id` 指向来源生成任务的编号；生成任务的 `source_task_id` 为 `null`。列表不分执行器过滤，生成与判分任务一同返回。不含 `agent_config_name`，也不含 `lease_seconds`。
 
 避免使用：任务详情（列表也叫详情时）、任务视图（会与任务信封混淆）。
 
@@ -260,7 +260,7 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 `dataset_instance` 表的一行，是某数据集中的一个 SWE-bench 实例：`id`（主键，形如 `swebenchlite:astropy__astropy-12907`，即 `<dataset_id>:<instance_id>`）、`dataset_id`（所属数据集，外键）、`instance_id`（数据集内的实例编号，如 `astropy__astropy-12907`，同数据集内唯一）、`data`（`JSON`，**不含** gold `patch` 的完整原始样本，16 字段）。
 
-`data` 是生成与判分共用的同一份载荷底本：生成任务入库时解析 `data` 写进 `task.payload`，生成任务提交 `ok` 自动入队判分任务时再解析同一个 `data` 并加 `model_patch`。`task` 以 `dataset_id` + `instance_id` 两列记住实例，claim / complete 不回查 `dataset_instance`。
+`data` 是生成与判分共用的同一份载荷底本：生成任务入库时解析 `data` 写进 `task.payload`，生成任务提交 `ok` 自动入队判分任务时再解析同一个 `data` 并加 `model_patch`。`task` 以 `dataset_id` + `instance_id` 两列记住实例；claim 不回查 `dataset_instance`，complete 只在生成任务 `ok` 自动入队判分任务时按这两列回查一次。
 
 避免使用：数据集样本表（与「样本」下发的载荷混淆）、实例表、测试用例。
 
@@ -272,7 +272,7 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 **载荷固定为 16 字段（生成）/ 17 字段（判分）。** 生成载荷 = `dataset_instance.data` 的 16 个字段：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`FAIL_TO_PASS`、`PASS_TO_PASS`、`repo`、`version`、`log_parser`、`eval_type`、`base_commit`、`environment_setup_commit`、`created_at`、`difficulty`、`hints_text`；判分载荷 = 这 16 个 + `model_patch`。补进判分载荷的关键四字段是 `repo`、`version`、`log_parser`、`eval_type`——官方 harness 的 `make_test_spec` 硬读它们，缺了直接 `KeyError 'repo'`。**`test_files` 从载荷与契约中删除**（Lite 数据集无此字段）；`hints_text` 与 `difficulty` 允许空串、`FAIL_TO_PASS` / `PASS_TO_PASS` 允许空数组（元素必须非空字符串），其余字符串字段非空。gold `patch` 在导入时即从 `data` 剔除，永不入库、永不下发。两份载荷校验器同步改为这 16 / 17 字段白名单、拒绝未知字段。
 
-**数据流：写入时解析，claim / complete 不回查。** 管理端 `POST /api/admin/tasks` 入参从 `{agent_config_id, payload}` 改为 `{agent_config_id, dataset_id, instance_id}`（旧 `payload` 字段不再支持、被忽略）：平台查 `dataset_instance`、解析 `data` 落成 `task.payload`。生成任务提交 `ok` 的同一事务里，平台按任务的 `(dataset_id, instance_id)` 再读一次同一实例、解析 `data` 加 `model_patch` 落成判分任务载荷。请求缺 `dataset_id` / `instance_id` 400；实例不存在 404「数据集实例不存在」；配置不存在保持 404。
+**数据流：写入时解析；claim 不回查，complete 仅在判分入队时回查。** 管理端 `POST /api/admin/tasks` 入参从 `{agent_config_id, payload}` 改为 `{agent_config_id, dataset_id, instance_id}`（旧 `payload` 字段不再支持、被忽略）：平台查 `dataset_instance`、解析 `data` 落成 `task.payload`。生成任务提交 `ok` 的同一事务里，平台按任务的 `(dataset_id, instance_id)` 再读一次同一实例、解析 `data` 加 `model_patch` 落成判分任务载荷。请求缺 `dataset_id` / `instance_id` 400；实例不存在 404「数据集实例不存在」；配置不存在保持 404。
 
 **只读查询接口。** `GET /api/admin/datasets` 返回全量列表不分页，字段 `id / name / revision / instance_count`，按 `id` 升序；`GET /api/admin/datasets/{id}/instances` 分页（`page` / `size` 口径与任务列表一致、`PageResult` 形状），列表项只含 `id / dataset_id / instance_id`（不带 `data`），按 `instance_id` 升序，数据集不存在 404。本轮**不做**数据集与实例的增删改接口。
 
@@ -280,7 +280,7 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 **明确不在本轮**：数据集 / 实例的任何增删改接口与前端页面、`instance_count` 的自动维护、`(name, revision)` 唯一约束、`dataset_instance` 上 `(dataset_id, instance_id)` 到 `task` 的复合外键、MyCode worker 代码（`swebench_judge` 已能消费 16 字段 + `model_patch`，不改）。
 
-上一轮（判分任务自动入队）已交付：`task` 表新增 `source_task_id`（可空、自引用外键 `ON DELETE RESTRICT`、`UNIQUE(source_task_id)`）与一条 CHECK（`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`）；`agent_config_id` 从 NOT NULL 放开为可空（外键保留），判分任务该列为 `null`；V8 迁移只加列与约束、不清空旧行（已有行都是生成任务，`source_task_id` 自然为 `null`）；生成任务 complete 在同一事务内落终态、插结果行、创建判分任务（`pending` / `attempt = 0` / 归属三列全空 / `payload` = 生成载荷八字段 + `result.model_patch`），触发范围见「判分任务」；complete 响应体新增 `judge_task_id`（键总是出现，无判分任务时为 `null`，幂等重复提交回读同一个编号）；结果校验器接口加 `status` 入参，`swebench_generate` 的 `ok` 要求 `result.model_patch` 是字符串（可为空串）、`error` 不要求；新增 `swebench_judge` 结果校验器（`instance_id` 恒校验，`ok` 要求 `result.resolved` 是布尔值）；新增 `SwebenchJudgePayloadValidator`（九字段严格、`model_patch` 必为字符串可为空）在建判分任务前跑一遍；任务信封 schema 按 `executor` 分流两份载荷定义、`agent_config_id` 改 nullable；管理端任务列表项与详情都加 `source_task_id`（列表不加过滤参数，生成与判分任务一同返回）；任务信封与判分任务都不下发 `source_task_id`。明确不在本轮：任何主动创建判分任务的入口、判分失败后的重判 / 重推、按 `executor` 或 `source_task_id` 过滤列表、前端页面、MyCode 的 worker 代码不改（worker 需自行实现 `swebench_judge` 执行器并回传 `resolved` 与 `model_patch` 缺省时的处理）。
+上一轮（判分任务自动入队）已交付：`task` 表新增 `source_task_id`（可空、自引用外键 `ON DELETE RESTRICT`、`UNIQUE(source_task_id)`）与一条 CHECK（`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`）；`agent_config_id` 从 NOT NULL 放开为可空（外键保留），判分任务该列为 `null`；V8 迁移只加列与约束、不清空旧行（已有行都是生成任务，`source_task_id` 自然为 `null`）；生成任务 complete 在同一事务内落终态、插结果行、创建判分任务（`pending` / `attempt = 0` / 归属三列全空 / `payload` = 当时的生成载荷 + `result.model_patch`，本轮已改为按数据集实例重读并扩为 17 字段），触发范围见「判分任务」；complete 响应体新增 `judge_task_id`（键总是出现，无判分任务时为 `null`，幂等重复提交回读同一个编号）；结果校验器接口加 `status` 入参，`swebench_generate` 的 `ok` 要求 `result.model_patch` 是字符串（可为空串）、`error` 不要求；新增 `swebench_judge` 结果校验器（`instance_id` 恒校验，`ok` 要求 `result.resolved` 是布尔值）；新增 `SwebenchJudgePayloadValidator`（`model_patch` 必为字符串可为空，字段集本轮已扩为 17 字段）在建判分任务前跑一遍；任务信封 schema 按 `executor` 分流两份载荷定义、`agent_config_id` 改 nullable；管理端任务列表项与详情都加 `source_task_id`（列表不加过滤参数，生成与判分任务一同返回）；任务信封与判分任务都不下发 `source_task_id`。明确不在本轮：任何主动创建判分任务的入口、判分失败后的重判 / 重推、按 `executor` 或 `source_task_id` 过滤列表、前端页面、MyCode 的 worker 代码不改（worker 需自行实现 `swebench_judge` 执行器并回传 `resolved` 与 `model_patch` 缺省时的处理）。
 
 
 避免使用：MVP、最小可用版本（过泛）。

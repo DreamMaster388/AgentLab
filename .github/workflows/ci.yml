@@ -136,17 +136,25 @@ jobs:
           grep -q "\"agent_config_id\":\"$id\"" /tmp/list.json
           grep -q '"total":1' /tmp/list.json
 
+          echo '--- 准备数据集与数据集实例 ---'
+          docker compose exec -T mysql mysql -uroot -proot agentlab <<'SQL'
+          INSERT INTO dataset (id, name, revision, instance_count)
+          VALUES ('smoke-ds', 'Smoke Dataset', 'smoke-rev', 1)
+          ON DUPLICATE KEY UPDATE name = VALUES(name), revision = VALUES(revision),
+                                  instance_count = VALUES(instance_count);
+          INSERT INTO dataset_instance (id, dataset_id, instance_id, data)
+          VALUES (
+            'smoke-ds:astropy__astropy-12907',
+            'smoke-ds',
+            'astropy__astropy-12907',
+            CAST('{"instance_id":"astropy__astropy-12907","image":"swebench/example:latest","problem_statement":"smoke: separability matrix of nested CompoundModels","eval_script":"source /opt/miniconda3/bin/activate","test_patch":"","FAIL_TO_PASS":[],"PASS_TO_PASS":[],"repo":"astropy/astropy","version":"4.3","log_parser":"parse_log_astropy","eval_type":"pass_and_fail","base_commit":"d16bfe05a744909de4b27f5875fe0d4ed41ce607","environment_setup_commit":"298ccb478e6bf092953bca67a3d29dc6c35f6752","created_at":"2022-03-03T15:14:54Z","difficulty":"15 min - 1 hour","hints_text":""}' AS JSON)
+          )
+          ON DUPLICATE KEY UPDATE data = VALUES(data);
+          SQL
+
           echo '--- POST /api/admin/tasks (建任务) ---'
           cat > /tmp/task.json <<JSON
-          {"agent_config_id":"$id","payload":{
-            "instance_id":"astropy__astropy-12907",
-            "image":"swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest",
-            "problem_statement":"smoke: separability matrix of nested CompoundModels",
-            "eval_script":"#!/bin/bash\nset -uxo pipefail\n",
-            "test_patch":"",
-            "test_files":[],
-            "FAIL_TO_PASS":[],
-            "PASS_TO_PASS":[]}}
+          {"agent_config_id":"$id","dataset_id":"smoke-ds","instance_id":"astropy__astropy-12907"}
           JSON
           curl -fsS -X POST "$base/api/admin/tasks" \
             -H 'Content-Type: application/json' \

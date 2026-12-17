@@ -2,7 +2,7 @@
 
 - 状态：已接受（2026-12-17）
 
-平台引入 `dataset` 与 `dataset_instance` 两张表，`dataset_instance.data` 存**剔除 gold `patch` 后的完整原始样本（16 字段）**，作为生成与判分共用的同一份载荷底本；生成任务创建与判分任务入队时各读一次 `dataset_instance` 解析 `data` 写进 `task.payload`，claim / complete **不回查**数据集表。`task` 以 `dataset_id` + `instance_id` 两列记住实例。
+平台引入 `dataset` 与 `dataset_instance` 两张表，`dataset_instance.data` 存**剔除 gold `patch` 后的完整原始样本（16 字段）**，作为生成与判分共用的同一份载荷底本；生成任务创建与判分任务入队时各读一次 `dataset_instance` 解析 `data` 写进 `task.payload`，claim **不回查**数据集表，complete 只在生成任务 `ok` 自动入队判分任务时回查一次。`task` 以 `dataset_id` + `instance_id` 两列记住实例。
 
 **为什么是「写入时解析快照」而不是 claim 时 join。** claim 的取件语句只 `SELECT` 主键保住 `FOR UPDATE SKIP LOCKED` 的并发度（ADR 0006），若换成 join 取实例数据会退化成回表或改变锁范围，把整个领取路径的并发模型重新推一遍；而 complete 在 `task` 行上做结果校验与判分入队，也要求载荷随手可取。代价是同一实例的字段在 `task.payload` 里多存一份副本（几十 KB/行），且 dataset_instance 若在任务创建后改了数据，已建任务仍跑旧快照——本轮数据集只读、不做增删改，这个「旧快照」窗口在协议上不存在。`task` 记 `dataset_id` + `instance_id` 两列而不是单一实例主键外键或 UUID 引用：两列在管理端视图里直接可读，也使得判分入队回读「同一实例」时不依赖 `dataset_instance.id` 的拼接规则。
 
