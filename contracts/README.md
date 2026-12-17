@@ -9,8 +9,9 @@
 | `schemas/capability.schema.json` | worker 能力声明，即 `POST /api/tasks/claim` 请求体 |
 | `schemas/task-envelope.schema.json` | 任务信封，即 claim 命中时的 200 响应体；载荷形状按 `executor` 分流两份 `$defs` |
 | `schemas/task-result.schema.json` | 执行结果，即 `POST /api/tasks/{task_id}/complete` 请求体 |
+| `schemas/complete-response.schema.json` | 结果回传成功响应，即 `POST /api/tasks/{task_id}/complete` 的 200 响应体 |
 | `schemas/agent-config.schema.json` | agent 配置，即 `GET /api/agent-configs/{id}` 响应体 |
-| `openapi.yaml` | 四个端点、错误码与通用错误体 |
+| `openapi.yaml` | worker 与管理端端点、错误码与通用错误体 |
 | `examples/` | 每个端点一份可直接贴进 curl 的真实示例（信封含生成与判分各一份） |
 
 ## 端点
@@ -20,6 +21,8 @@
 | POST | `/api/tasks/claim` | `capability.schema.json` | 200 + `task-envelope.schema.json`；无任务 204 |
 | POST | `/api/tasks/{task_id}/heartbeat` | `{worker_id, attempt}` | 200 + `{lease_seconds}` |
 | POST | `/api/tasks/{task_id}/complete` | `task-result.schema.json`（顶层 `{worker_id, attempt, status, result}`） | 200 + `{accepted, judge_task_id}`（`judge_task_id` 恒出现，无判分任务时为 `null`） |
+| GET | `/api/admin/tasks` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），列表项含 `source_task_id`、可空的 `agent_config_id` 与 `attempt` |
+| GET | `/api/admin/tasks/{task_id}` | — | 200 + 管理端包装体，`data` 为任务详情（列表项字段加 `payload`）；不存在 404 |
 | GET | `/api/admin/tasks/{task_id}/result` | — | 200 + 管理端包装体，`data` 为结果视图三字段（`task_id` / `result` / `completed_at`）；任务不存在或未完成 404「任务结果不存在」 |
 | GET | `/api/agent-configs/{agent_config_id}` | — | 200 + `agent-config.schema.json` |
 
@@ -78,7 +81,6 @@
 /usr/bin/python3 contracts/validate.py
 ```
 
-脚本正向校验 `examples/` 下每个示例，另跑一组反向用例，确认 `result` 必须是对象、顶层未知字段拒绝、`wait_seconds` 上限、`payload` 不含 gold patch、判分载荷必须有 `model_patch`、生成载荷不得混入 `model_patch`、判分信封仍带 `agent_config_id` 键（为 `null`）等约束真的生效。
+脚本正向校验 `examples/` 下每个示例，另跑一组反向用例，确认 `result` 必须是对象、顶层未知字段拒绝、`wait_seconds` 上限、`payload` 不含 gold patch、判分载荷必须有 `model_patch`、生成载荷不得混入 `model_patch`、判分信封仍带 `agent_config_id` 键（为 `null`）、complete 响应缺 `judge_task_id` 被拒绝等约束真的生效。
 
 需要 2020-12 特有语法（`format: uuid` 强制、`$defs` 内 `$ref` 跨文件解析）时，用支持 draft 2020-12 的校验器；脚本里的 draft7 校验器不强制 `format`。
-

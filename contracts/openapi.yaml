@@ -260,6 +260,97 @@ paths:
         '404':
           $ref: '#/components/responses/AgentConfigNotFound'
 
+  /api/admin/tasks:
+    get:
+      tags: [admin-tasks]
+      operationId: listAdminTasks
+      summary: 查询任务列表
+      description: |
+        管理端任务列表：响应包管理端统一包装体 `{code, message, data}`，`data` 是分页结果，
+        返回全部执行器的任务，不按执行器或来源过滤；生成任务与判分任务混排，按创建时间倒序。
+        `page` 缺省 1、`size` 缺省 20，越界值夹紧到合法范围（`page >= 1`、`1 <= size <= 100`），
+        非整数参数返回 400 包装体。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码，缺省 1，小于 1 时夹紧到 1。
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数，缺省 20，超过 100 夹紧到 100。
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskListResponse'
+        '400':
+          description: 分页参数不是整数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: "参数 page 不合法"
+                data: null
+        '500':
+          description: 平台内部错误；管理端收到的是包装体错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 500
+                message: 服务器内部错误
+                data: null
+
+  /api/admin/tasks/{task_id}:
+    get:
+      tags: [admin-tasks]
+      operationId: getAdminTask
+      summary: 查询任务详情
+      description: |
+        管理端任务详情：列表项字段加完整 `payload`。判分任务的 `agent_config_id` 为 `null`、
+        `source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskDetailResponse'
+        '404':
+          description: 任务不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 任务不存在
+                data: null
+        '500':
+          description: 平台内部错误；管理端收到的是包装体错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 500
+                message: 服务器内部错误
+                data: null
+
   /api/admin/tasks/{task_id}/result:
     get:
       tags: [admin-tasks]
@@ -338,21 +429,7 @@ components:
           description: 续租后的剩余租约时长（秒），自本次心跳时刻起算。
 
     CompleteResponse:
-      type: object
-      additionalProperties: false
-      required: [accepted, judge_task_id]
-      properties:
-        accepted:
-          type: boolean
-          description: 平台是否已接收该结果。重复提交已完成任务时同样为 `true`。
-        judge_task_id:
-          type: string
-          format: uuid
-          nullable: true
-          description: |
-            本条提交创建出的判分任务编号。生成任务首次提交 `status = "ok"` 时为新建判分任务的编号；
-            对同一生成任务的幂等重复提交返回同一个编号（不新建）；其余情况（`error` 提交、判分任务自身完成）为 `null`。
-            键始终出现。
+      $ref: './schemas/complete-response.schema.json'
 
     TaskResultView:
       type: object
@@ -385,6 +462,143 @@ components:
           type: string
         data:
           $ref: '#/components/schemas/TaskResultView'
+
+    AdminTaskSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - task_id
+        - agent_config_id
+        - source_task_id
+        - executor
+        - status
+        - attempt
+        - created_at
+        - updated_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        agent_config_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 引用的 agent 配置编号；判分任务不读配置，该字段为 `null`。
+        source_task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 来源生成任务编号；判分任务指向来源，生成任务为 `null`。
+        executor:
+          type: string
+          enum: [swebench_generate, swebench_judge]
+        status:
+          type: string
+          enum: [pending, claimed, expired, succeeded, failed, exhausted]
+        attempt:
+          type: integer
+          minimum: 0
+          maximum: 3
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AdminTaskView:
+      type: object
+      additionalProperties: false
+      required:
+        - task_id
+        - agent_config_id
+        - source_task_id
+        - executor
+        - payload
+        - status
+        - attempt
+        - created_at
+        - updated_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        agent_config_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 引用的 agent 配置编号；判分任务不读配置，该字段为 `null`。
+        source_task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 来源生成任务编号；判分任务指向来源，生成任务为 `null`。
+        executor:
+          type: string
+          enum: [swebench_generate, swebench_judge]
+        payload:
+          type: object
+          additionalProperties: true
+          description: 任务载荷，形状按 `executor` 区分；判分任务为生成载荷八字段加 `model_patch`。
+        status:
+          type: string
+          enum: [pending, claimed, expired, succeeded, failed, exhausted]
+        attempt:
+          type: integer
+          minimum: 0
+          maximum: 3
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AdminTaskPage:
+      type: object
+      additionalProperties: false
+      required: [page, size, total, items]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminTaskSummary'
+
+    AdminTaskListResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminTaskPage'
+
+    AdminTaskDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminTaskView'
 
     AdminError:
       type: object
