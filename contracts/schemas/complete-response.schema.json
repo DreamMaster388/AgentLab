@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentlab.local/schemas/complete-response.schema.json",
+  "title": "CompleteResponse",
+  "description": "结果回传成功响应：`POST /api/tasks/{task_id}/complete` 的 200 响应体。`judge_task_id` 键恒出现，无判分任务时为 `null`。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "accepted",
+    "judge_task_id"
+  ],
+  "properties": {
+    "accepted": {
+      "type": "boolean",
+      "description": "平台是否已接收该结果。重复提交已完成任务时同样为 `true`。"
+    },
+    "judge_task_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid",
+      "description": "本条提交创建出的判分任务编号。生成任务首次提交 `status = \"ok\"` 时为新建判分任务的编号；对同一生成任务的幂等重复提交返回同一个编号（不新建）；其余情况（`error` 提交、判分任务自身完成）为 `null`。键始终出现。"
+    }
+  }
+}

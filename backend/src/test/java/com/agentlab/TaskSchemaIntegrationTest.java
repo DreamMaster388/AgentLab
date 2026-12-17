@@ -57,8 +57,8 @@ class TaskSchemaIntegrationTest {
     void taskColumnsMatchSpec() {
         Map<String, Map<String, Object>> columns = columnsOf("task");
 
-        assertThat(columns).hasSize(11);
-        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt");
+        assertThat(columns).hasSize(12);
+        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt", "source_task_id");
         assertThat(columns).doesNotContainKey("lease_seconds");
 
         Map<String, Object> attempt = columns.get("attempt");
@@ -73,7 +73,7 @@ class TaskSchemaIntegrationTest {
 
         Map<String, Object> agentConfigId = columns.get("agent_config_id");
         assertThat(String.valueOf(agentConfigId.get("column_type"))).isEqualTo("char(36)");
-        assertThat(String.valueOf(agentConfigId.get("is_nullable"))).isEqualTo("NO");
+        assertThat(String.valueOf(agentConfigId.get("is_nullable"))).as("判分任务不读配置").isEqualTo("YES");
 
         Map<String, Object> executor = columns.get("executor");
         assertThat(String.valueOf(executor.get("column_type"))).isEqualTo("varchar(32)");
@@ -115,8 +115,11 @@ class TaskSchemaIntegrationTest {
                         + " and kcu.constraint_name = rc.constraint_name "
                         + "where rc.constraint_schema = database() and kcu.table_name = 'task'");
 
-        assertThat(rows).hasSize(1);
-        Map<String, Object> fk = rows.getFirst();
+        assertThat(rows).hasSize(2);
+        Map<String, Object> fk = rows.stream()
+                .filter(row -> "agent_config_id".equals(row.get("column_name")))
+                .findFirst()
+                .orElseThrow();
         assertThat(fk.get("column_name")).isEqualTo("agent_config_id");
         assertThat(fk.get("referenced_table_name")).isEqualTo("agent_config");
         assertThat(fk.get("referenced_column_name")).isEqualTo("agent_config_id");

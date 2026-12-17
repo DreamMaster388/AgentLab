@@ -23,7 +23,7 @@ public class SwebenchGenerateResultValidator implements ResultValidator {
     }
 
     @Override
-    public void validate(Task task, JsonNode result) {
+    public void validate(Task task, String status, JsonNode result) {
         JsonNode instanceId = result.get("instance_id");
         if (instanceId == null || instanceId.isNull()) {
             throw new BadRequestException("result.instance_id 必填");
@@ -38,6 +38,24 @@ public class SwebenchGenerateResultValidator implements ResultValidator {
         Object payloadInstanceId = task.getPayload() == null ? null : task.getPayload().get("instance_id");
         if (!(payloadInstanceId instanceof String expected) || !submitted.equals(expected)) {
             throw new BadRequestException("result.instance_id 与任务载荷不一致");
+        }
+        if ("ok".equals(status)) {
+            requireModelPatch(result);
+        }
+    }
+
+    /**
+     * {@code status = ok} 的提交必须带字符串 {@code model_patch}（允许空串，空补丁是有效结果）：
+     * 判分任务的输入就来自它，缺字段是 worker 的 bug，不能静默按空补丁继续。
+     * {@code status = error} 不要求该字段——失败时本来就可能产不出补丁。
+     */
+    private static void requireModelPatch(JsonNode result) {
+        JsonNode modelPatch = result.get("model_patch");
+        if (modelPatch == null || modelPatch.isNull()) {
+            throw new BadRequestException("result.model_patch 必填");
+        }
+        if (!modelPatch.isTextual()) {
+            throw new BadRequestException("result.model_patch 必须是字符串");
         }
     }
 }

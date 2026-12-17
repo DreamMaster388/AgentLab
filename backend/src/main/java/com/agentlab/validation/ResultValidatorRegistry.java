@@ -40,11 +40,11 @@ public class ResultValidatorRegistry {
      * 按执行器校验结果体。没有对应实现时抛 {@link IllegalStateException}——那是平台缺陷
      * （某个执行器被允许创建却没有配校验器），由全局异常处理落成 500，不翻译成 503。
      */
-    public void validate(Task task, JsonNode result) {
+    public void validate(Task task, String status, JsonNode result) {
         ResultValidator validator = validatorsByExecutor.get(task.getExecutor());
         if (validator == null) {
             throw new IllegalStateException("执行器 " + task.getExecutor() + " 没有结果校验器");
         }
-        validator.validate(task, result);
+        validator.validate(task, status, result);
     }
 }

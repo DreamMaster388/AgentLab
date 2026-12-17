@@ -12,6 +12,8 @@ import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
 import com.agentlab.validation.CompleteRequestValidator;
 import com.agentlab.validation.ResultValidatorRegistry;
+import com.agentlab.validation.SwebenchJudgePayloadValidator;
+import com.agentlab.validation.SwebenchJudgeResultValidator;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,7 +25,9 @@ import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 任务完成（{@code POST /api/tasks/{task_id}/complete}）。
@@ -56,6 +60,8 @@ public class TaskCompleteService {
 
     private final ResultValidatorRegistry resultValidatorRegistry;
 
+    private final SwebenchJudgePayloadValidator judgePayloadValidator;
+
     private final TransactionTemplate transactionTemplate;
 
     /**
@@ -67,15 +73,25 @@ public class TaskCompleteService {
     }
 
     /**
+     * 一次事务的结论：判定结果加上要给 worker 的判分任务编号。
+     * {@code judgeTaskId} 只有在「生成任务首次或幂等 ok 提交」时非空，其余一律 {@code null}。
+     */
+    private record Completion(Outcome outcome, String judgeTaskId) {
+        private static Completion of(Outcome outcome) {
+            return new Completion(outcome, null);
+        }
+    }
+
+    /**
      * 提交一条任务的结果。
      *
      * <p>数据库访问异常（含取不到连接、超时与死锁重试耗尽）统一翻译成
      * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
      * 据此退避重试。其它异常保持原样上抛。
      */
-    public void complete(String taskId, CompleteRequestValidator.CompleteRequest request) {
-        Outcome outcome = runWithDeadlockRetry(taskId, request);
-        switch (outcome) {
+    public String complete(String taskId, CompleteRequestValidator.CompleteRequest request) {
+        Completion completion = runWithDeadlockRetry(taskId, request);
+        switch (completion.outcome()) {
             case NOT_FOUND -> throw new NotFoundException("任务不存在");
             case LEASE_LOST -> throw new LeaseLostException("任务租约已失效");
             case NOT_OWNED -> throw new ConflictException("任务不属于该 worker");
@@ -84,9 +100,10 @@ public class TaskCompleteService {
                 // CREATED 与 DUPLICATE 都是 200：重复提交不覆盖第一次结果
             }
         }
+        return completion.judgeTaskId();
     }
 
-    private Outcome runWithDeadlockRetry(String taskId, CompleteRequestValidator.CompleteRequest request) {
+    private Completion runWithDeadlockRetry(String taskId, CompleteRequestValidator.CompleteRequest request) {
         for (int attempt = 1; ; attempt++) {
             try {
                 return transactionTemplate.execute(status -> completeInTransaction(taskId, request));
@@ -114,10 +131,10 @@ public class TaskCompleteService {
      * 而 {@code worker_id} 不符 409「任务不属于该 worker」→ 按 {@code task.executor} 分派的结果
      * 校验器（不过抛 400，整个事务回滚）→ 首次提交落库。
      */
-    private Outcome completeInTransaction(String taskId, CompleteRequestValidator.CompleteRequest request) {
+    private Completion completeInTransaction(String taskId, CompleteRequestValidator.CompleteRequest request) {
         TaskCompleteState state = taskMapper.selectCompleteStateForUpdate(taskId);
         if (state == null) {
-            return Outcome.NOT_FOUND;
+            return Completion.of(Outcome.NOT_FOUND);
         }
         if (!"claimed".equals(state.getStatus())) {
             return switch (state.getStatus()) {
@@ -126,44 +143,83 @@ public class TaskCompleteService {
                     // worker 重发不能被当成幂等成功
                     if (request.attempt() == state.getAttempt()
                             && request.workerId().equals(state.getWorkerId())) {
-                        yield Outcome.DUPLICATE;
+                        // 幂等重复提交不新建判分任务：回读首次建出的那个编号
+                        yield new Completion(Outcome.DUPLICATE, taskMapper.selectJudgeTaskIdBySource(taskId));
                     }
-                    yield Outcome.LEASE_LOST;
+                    yield Completion.of(Outcome.LEASE_LOST);
                 }
-                default -> Outcome.LEASE_LOST;
+                default -> Completion.of(Outcome.LEASE_LOST);
             };
         }
         if (Boolean.TRUE.equals(state.getLeaseExpired())) {
             // 被动判定与后台扫描写的是同一个状态，这里顺手刷掉可以少等一个扫描周期
             taskMapper.markExpired(taskId, Task.MAX_ATTEMPTS);
-            return Outcome.LEASE_LOST;
+            return Completion.of(Outcome.LEASE_LOST);
         }
         if (request.attempt() < state.getAttempt()) {
-            return Outcome.LEASE_LOST;
+            return Completion.of(Outcome.LEASE_LOST);
         }
         if (request.attempt() > state.getAttempt()) {
-            return Outcome.ATTEMPT_CONFLICT;
+            return Completion.of(Outcome.ATTEMPT_CONFLICT);
         }
         if (!request.workerId().equals(state.getWorkerId())) {
-            return Outcome.NOT_OWNED;
+            return Completion.of(Outcome.NOT_OWNED);
         }
 
         // 结果体校验按任务的执行器分派；失败抛 400 并由本事务回滚整个过程（任务状态不变、不落结果行）
-        resultValidatorRegistry.validate(toTask(taskId, state), request.result());
+        resultValidatorRegistry.validate(toTask(taskId, state), request.status(), request.result());
 
         String finalStatus = "ok".equals(request.status()) ? "succeeded" : "failed";
         int affected = taskMapper.markFinished(taskId, request.workerId(), request.attempt(), finalStatus);
         if (affected != 1) {
             // 行已被本事务锁住却没能更新，属于不应发生的情况；按失效处理比返回静默的成功安全
             log.warn("任务 {} 锁住后未能置为终态，影响行数 {}", taskId, affected);
-            return Outcome.LEASE_LOST;
+            return Completion.of(Outcome.LEASE_LOST);
         }
 
         TaskResult entity = new TaskResult();
         entity.setTaskId(taskId);
         entity.setResult(jsonTextOf(request.result()));
         taskResultMapper.insertWithDatabaseClock(entity);
-        return Outcome.CREATED;
+
+        // 判分任务与终态、结果行在同一个事务里：要么都落，要么都不落
+        String judgeTaskId = createJudgeTaskIfNeeded(taskId, state, request);
+        return new Completion(Outcome.CREATED, judgeTaskId);
+    }
+
+    /**
+     * 生成任务提交 {@code ok} 时在同一事务内创建判分任务，返回新任务编号；其余情况返回 null。
+     *
+     * <p>触发范围按规格钉死：只有 {@code executor = swebench_generate} 且 {@code status = ok}
+     * （含空字符串补丁）才建。判分任务自身完成、{@code error} 提交都不建；调用点已在
+     * 首位提交分支上，所以租约过期、旧 {@code attempt}、重复提交都到不了这里。
+     *
+     * <p>判分任务是独立的一条任务行：自己的 {@code task_id}、{@code source_task_id}、载荷
+     * （生成载荷八字段原样 + 结果体里的 {@code model_patch}）、{@code pending} 与 {@code attempt = 0}、
+     * 归属三列全空。{@code agent_config_id} 为空——判分不读配置。
+     */
+    private String createJudgeTaskIfNeeded(String generateTaskId, TaskCompleteState state,
+                                           CompleteRequestValidator.CompleteRequest request) {
+        if (!"ok".equals(request.status())
+                || !TaskService.EXECUTOR_SWEBENCH_GENERATE.equals(state.getExecutor())) {
+            return null;
+        }
+
+        Map<String, Object> judgePayload = new LinkedHashMap<>(parsePayload(state.getPayload()));
+        judgePayload.put("model_patch", request.result().get("model_patch").textValue());
+        // 判分载荷的入站边界与生成载荷对称：拼错了就在本事务里 400，整个提交回滚
+        judgePayloadValidator.validate(judgePayload);
+
+        Task judge = new Task();
+        judge.setTaskId(UUID.randomUUID().toString());
+        judge.setAgentConfigId(null);
+        judge.setSourceTaskId(generateTaskId);
+        judge.setExecutor(SwebenchJudgeResultValidator.EXECUTOR);
+        judge.setPayload(judgePayload);
+        judge.setStatus(TaskService.STATUS_PENDING);
+        judge.setAttempt(0);
+        taskMapper.insert(judge);
+        return judge.getTaskId();
     }
 
     /**

@@ -25,12 +25,15 @@
     },
     "status": {
       "type": "string",
-      "enum": ["ok", "error"],
+      "enum": [
+        "ok",
+        "error"
+      ],
       "description": "执行结果状态，也是任务终态的唯一来源：`ok` 落 `succeeded`，`error` 落 `failed`。`ok` 表示执行流程正常结束（补丁可以为空，空补丁属于有效结果）；`error` 表示未能正常完成（容器启动失败、Agent 异常、超时等）。"
     },
     "result": {
       "type": "object",
-      "description": "执行器产出的结果体。平台不列举、不校验、不裁剪其中的键，落库与回显都原样进行；它必须是 JSON 对象，空对象在协议层放行，内容由该任务执行器的结果校验器决定（`swebench_generate` 目前只要求 `result.instance_id` 非空且等于任务载荷里的那个）。",
+      "description": "执行器产出的结果体。平台不列举、不校验、不裁剪其中的键，落库与回显都原样进行；它必须是 JSON 对象，空对象在协议层放行，内容由该任务执行器的结果校验器决定：`swebench_generate` 要求 `instance_id` 非空且等于任务载荷里的那个，`status = ok` 还要求 `model_patch` 是字符串（可为空串）；`swebench_judge` 同样校验 `instance_id`，`status = ok` 还要求 `resolved` 是布尔值。",
       "additionalProperties": true
     }
   }

@@ -172,7 +172,7 @@ class TaskCompleteGuardsIntegrationTest {
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status) "
                         + "values (?, ?, 'swebench_generate', ?, 'pending')",
-                taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}");
+                taskId, configId, TestPayloads.generate(instanceId));
         return taskId;
     }
 
@@ -184,7 +184,7 @@ class TaskCompleteGuardsIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId, leaseOffsetSeconds);
+                taskId, configId, TestPayloads.generate(instanceId), workerId, leaseOffsetSeconds);
         return taskId;
     }
 

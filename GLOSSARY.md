@@ -4,7 +4,7 @@
 
 ## 任务（task）
 
-平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，粒度为单个 `instance_id`；`instance_id` 只在 `payload` 里。
+平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，粒度为单个 `instance_id`；`instance_id` 只在 `payload` 里。生成任务与判分任务是两条独立的 Task 行，各自持有自己的租约、`attempt`、worker 归属与执行结果。
 
 `task_id` 与 `instance_id` 不可互相推导：前者是平台侧的任务编号，后者是数据集里的实例编号。
 
@@ -14,7 +14,7 @@
 
 ## 任务记录（task record）
 
-与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的八个固有字段（`task_id`、`agent_config_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
+与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的九个固有字段（`task_id`、`agent_config_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
 
 避免使用：任务实体、任务行。
 
@@ -22,11 +22,15 @@
 
 `POST /api/tasks/claim` 命中任务时返回的 200 响应体，结构由 `schemas/task-envelope.schema.json` 定义。信封由任务记录的 `task_id`、`agent_config_id`、`executor`、`payload`、`attempt` 加上 claim 时授予的 `lease_seconds` 组成；`lease_seconds` 不存任务表，因为它是领取时的租约参数，不是任务固有属性。`attempt` 是本次领取授予的编号，worker 在 heartbeat 与 complete 请求体里原样回传；尝试上限不下发。信封是自包含的：worker 拿到即可执行，不需要回查平台。
 
+`source_task_id` **不出现**在信封里：它是平台内部的溯源字段，worker 只按 `executor` 与载荷执行。`agent_config_id` 键始终出现，但判分任务的该字段是 `null`（判分任务不读配置），schema 里 nullable。
+
 避免使用：任务体、任务消息（会与消息队列的 message 混淆）。
 
 ## 可领取队列（claimable queue）
 
 `task` 表中 `status IN ('pending', 'expired')` 的行。claim **不定序**：只看状态与 `executor` 匹配，`LIMIT 1` 取到哪条算哪条，不按 `created_at` 排序、不做 FIFO、不设过期重领的退避延迟，也不引入独立队列表或消息中间件。可领取性由状态承载：`expired` 的行 `attempt` 恒小于上限（见「尝试编号」），因此一定还能再被领一次。
+
+生成任务与判分任务共用这一条队列，靠 `executor` 区分；判分任务入队即 `pending`（`attempt = 0`、归属三列全空），走同一套 claim / heartbeat / complete 机制。
 
 避免使用：待领取队列、pending queue（会让人以为只含 `pending`）、任务池、消息队列（会与 MQ 混淆）。
 
@@ -88,17 +92,41 @@ worker 上报给平台的能力声明，结构由 `schemas/capability.schema.jso
 
 worker 内按任务类型分派的执行单元，取值为 `swebench_generate` 或 `swebench_judge`。一个 worker 进程可同时启用多个执行器，并在 claim 时上报；平台只分配 `executor` 落在该 worker `executors` 里的任务。
 
-本轮任务创建只产生 `swebench_generate`；`swebench_judge` 已在枚举与载荷字段中预留，claim 时按 `executors` 匹配但队列里可能暂无此类任务。
+管理端只能创建 `swebench_generate`（`POST /api/admin/tasks` 的 `executor` 固定）；`swebench_judge` 任务**只由平台自动创建**——生成任务提交 `status = ok` 时在同一个 complete 事务里入队，没有任何主动创建判分任务的入口。两类任务 claim 时都按 `executors` 匹配。
 
 `task.executor` 也是结果入站分派的键：平台按它挑选「结果校验器」子类，一类执行器对应一个子类与一份结果形状（见「结果校验器」）。任务载荷的形状同样按执行器区分，`executor` 是唯一的类型标识，没有独立的 `task_type` 列或字段。
 
 避免使用：任务类型（指代协议字段 `executor` 的取值时）、工具（会与 Agent 的 Tool 混淆）。
 
+## 判分任务（judge task）
+
+`executor = swebench_judge` 的 `task` 行，来源是某个生成任务的 `status = ok` 提交。它**只由平台自动创建**，没有任何主动创建入口（管理端 `POST /api/admin/tasks` 仍固定 `swebench_generate`）。判分任务是独立的一条任务行：自己的 `task_id`、`source_task_id`、`payload`（九字段）、`status`、`attempt`、租约、worker 归属与 `task_result` 行，与来源生成任务互不共享，走同一套 claim / heartbeat / complete 机制。
+
+`task.agent_config_id` 在判分任务上为 `null`（判分不读配置）；`task.source_task_id` 指向来源生成任务（自引用外键 `ON DELETE RESTRICT`），生成任务自身该列为 `null`。数据库约束把这条不变量卡死：`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`，且 `UNIQUE(source_task_id)` 保证一个生成任务至多一个判分任务。
+
+自动入队的触发范围（生成任务 complete 时）：`status = ok`（正常补丁与空字符串补丁都算）→ 创建；`status = ok` 但 `result.model_patch` 缺失或不是字符串 → 400 且整个事务回滚；`status = error` → 不创建；租约过期、旧 `attempt`、重复提交 → 不创建（重复提交不覆盖、不新建，只回读已有的那个）；判分任务自身完成 → 不创建。
+
+「生成任务更新终态 + 生成结果入库 + 判分任务创建」三件事在**同一个数据库事务**里完成，要么全成要么全不成。
+
+避免使用：判分作业、评分任务、judge job。
+
+## 来源生成任务（source task）
+
+判分任务 `source_task_id` 指向的那条 `swebench_generate` 任务。它不是第二个实体，只是同一张表里被引用的一行；生成任务本身 `source_task_id` 为 `null`。判分任务的载荷来自它：生成载荷八字段原样 + 从结果体拷入的 `model_patch`。
+
+`source_task_id` 不进任务信封（平台内部溯源字段），只出现在管理端任务管理视图与数据库里。
+
+避免使用：父任务、上游任务、原任务。
+
 ## 载荷（payload）
 
-任务记录与任务信封里承载实例数据的字段。`swebench_generate` 的载荷是 SWE-bench 实例的最小运行集：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`test_files`、`FAIL_TO_PASS`、`PASS_TO_PASS`，八个字段必填。
+任务记录与任务信封里承载实例数据的字段，形状按 `executor` 区分，两份都严格校验、拒绝未知字段。
 
-创建任务时按这八个字段与类型严格校验，未知字段（含 gold `patch`）直接拒绝；通过后原样存进 `task.payload` 的 JSON 列。不含 gold `patch` 字段：那是标准答案，下发即泄漏。`test_patch` 允许空串，`test_files` 允许空数组，因为部分数据集记录没有该字段。
+`swebench_generate` 的载荷是 SWE-bench 实例的最小运行集：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`test_files`、`FAIL_TO_PASS`、`PASS_TO_PASS`，八个字段必填（`SwebenchPayloadValidator`）。不含 gold `patch` 字段：那是标准答案，下发即泄漏。`test_patch` 允许空串，`test_files` 允许空数组，因为部分数据集记录没有该字段。
+
+`swebench_judge` 的载荷是上述八个字段**原样**加上第九个字段 `model_patch`（字符串、允许空串），由 `SwebenchJudgePayloadValidator` 校验。`model_patch` 从来源生成任务的结果体 `result.model_patch` 拷入，判分信封自包含，worker 不必回查平台；生成载荷的其余字段（`image` / `eval_script` / `problem_statement` / `test_patch` / `test_files` / `FAIL_TO_PASS` / `PASS_TO_PASS` / `instance_id`）不动、不重算、不新增环境字段。
+
+通过后原样存进 `task.payload` 的 JSON 列，不裁剪键、不做归一化。
 
 避免使用：参数、实例数据（过泛）。
 
@@ -106,13 +134,17 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 worker 执行完毕后交回平台的单实例结果，即 complete 请求体，结构由 `schemas/task-result.schema.json` 定义。请求体顶层只有四个键：`worker_id`、`attempt`、`status`、`result`；执行器产出的全部字段收在「结果体」`result` 里，平台不列举、不解释其中的键。
 
-`status` 仍是 `ok` / `error` 二值，且只有这一处来源：`ok` 落任务终态 `succeeded`、`error` 落 `failed`。`status = error` 的提交与 `ok` 走同一条路径，同样要过执行器的结果校验器。
+`status` 仍是 `ok` / `error` 二值，且只有这一处来源：`ok` 落任务终态 `succeeded`、`error` 落 `failed`。`status = error` 的提交与 `ok` 走同一条路径，同样要过执行器的结果校验器，只是不触发判分任务创建。
 
 平台把结果存进 `task_result` 表，全表只有三列：`task_id`（主键兼外键关联 `task`，`ON DELETE RESTRICT`）、`result`（`JSON`，存请求体 `result` 子节点的原文）、`completed_at`（平台接收时间，数据库时钟 `NOW(3)`）。**结果表不存 `status`、不存 `worker_id`**：成功/失败由 `task.status` 承载，归属只留在 `task` 行。所有执行器的结果共用这一张表、同一种列形状；新增一类实验只需要加一个结果校验器子类，不加表也不加列。
 
 `result` 列是 MySQL `JSON` 类型，读回时语义等价但键顺序、空白可能被规范化，重复键只留一个——平台不承诺字节级原样回显。
 
-判定顺序固定：公共协议校验 400 最先；锁 `task` 行后行不存在 404；不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在请求 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）；仍 `claimed` 但租约到期一律 410 并按「到期回收」规则惰性刷成 `expired` 或 `exhausted`；请求 `attempt` 小于当前 → 410，大于当前 → 409「执行编号冲突」；`attempt` 相等但 `worker_id` 不一致 409「任务不属于该 worker」；首次提交按 `task.executor` 取结果校验器，校验不过 400 且整个事务回滚（任务状态不变、不落结果行）；通过后落终态并插结果行。幂等依赖 `task` 行的状态、`worker_id` 与当前 `attempt`，因此服务重启后仍成立。
+complete 响应体是 `{"accepted": bool, "judge_task_id": string|null}`：`judge_task_id` 键**总是出现**，无判分任务时为 `null`（`swebench_generate` 的 `status = error`、判分任务自身完成、以及上述两种情况下的幂等重复提交）；生成任务首次 `ok` 时返回新入队的判分任务编号，同一生成任务的幂等重复提交返回同一个编号。
+
+「生成任务」与「判分任务」指同一张 `task` 表里 `executor` 不同的两类行，不是两个实体：判分任务用「判分任务」一词，对应的生成任务用「来源生成任务」（`source_task_id` 指向它）。
+
+判定顺序固定：公共协议校验 400 最先；锁 `task` 行后行不存在 404；不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在请求 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410；幂等 200 不带 `judge_task_id` 以外的新副作用，生成任务已有判分任务时回读它的编号）；仍 `claimed` 但租约到期一律 410 并按「到期回收」规则惰性刷成 `expired` 或 `exhausted`；请求 `attempt` 小于当前 → 410，大于当前 → 409「执行编号冲突」；`attempt` 相等但 `worker_id` 不一致 409「任务不属于该 worker」；首次提交按 `task.executor` 取结果校验器，校验不过 400 且整个事务回滚（任务状态不变、不落结果行、不建判分任务）；通过后在同一事务里落终态、插结果行，并在 `swebench_generate` 且 `status = ok` 时创建判分任务。幂等依赖 `task` 行的状态、`worker_id` 与当前 `attempt`，因此服务重启后仍成立。
 
 并发控制与心跳一致：同一事务 `SELECT ... FOR UPDATE` 锁住 `task` 行再判定与写入，与过期扫描器天然串行化；死锁重试 3 次耗尽、或数据库不可用，整个事务回滚并返回 503。
 
@@ -120,11 +152,14 @@ worker 执行完毕后交回平台的单实例结果，即 complete 请求体，
 
 ## 结果校验器（result validator）
 
-按执行器分派的结果校验子类，一个执行器对应一个实现：`com.agentlab.validation.ResultValidator` 声明 `String executor()` 与 `void validate(Task task, JsonNode result)`，实现类各自声明自己负责的 `executor` 字符串，由 Spring 自动收集成注册表（`ResultValidatorRegistry`）。注册表在启动时装配：同一个 `executor` 被两个实现声明则启动即失败；某个 `executor` 没有实现时，入站提交按平台缺陷处理，返回 500。
+按执行器分派的结果校验子类，一个执行器对应一个实现：`com.agentlab.validation.ResultValidator` 声明 `String executor()` 与 `void validate(Task task, String status, JsonNode result)`，实现类各自声明自己负责的 `executor` 字符串，由 Spring 自动收集成注册表（`ResultValidatorRegistry`）。注册表在启动时装配：同一个 `executor` 被两个实现声明则启动即失败；某个 `executor` 没有实现时，入站提交按平台缺陷处理，返回 500。
 
-校验器只约束结果体的形状，不碰 `worker_id`、`status`、租约、幂等——那些是公共协议校验与归属判定的职责。校验不通过抛 `BadRequestException`，一律 400，文案由校验器给出。当前只实现 `swebench_generate`：要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，其余字段一律不校验、未知字段放行；旧的九字段严格校验与 `instance_id` 正则都不再执行，也不再在服务里的归属判定分支比对 `instance_id`。
+校验器只约束结果体的形状，不碰 `worker_id`、租约、幂等——那些是公共协议校验与归属判定的职责。`status`（`ok` / `error`）作为入参下传，因为「`ok` 必须有某个字段」这类规则只能看着 `status` 判；校验器不改 `status`，也不决定任务终态。校验不通过抛 `BadRequestException`，一律 400，文案由校验器给出。两个实现：
 
-结果校验器不是任务载荷校验器：载荷校验（`SwebenchPayloadValidator`）仍然服务于任务创建，是另一条入站边界。
+- `swebench_generate`：`result.instance_id` 必须是非空字符串且等于 `task.payload.instance_id`；`status = ok` 还要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求 `model_patch`。其余字段一律不校验、未知字段放行。
+- `swebench_judge`：`result.instance_id` 必须是非空字符串且等于 `task.payload.instance_id`；`status = ok` 还要求 `result.resolved` 是布尔值，`status = error` 只校验 `instance_id`。其余字段一律不校验、未知字段放行。
+
+结果校验器不是任务载荷校验器：载荷校验（`SwebenchPayloadValidator` / `SwebenchJudgePayloadValidator`）服务于任务创建（管理端创建与判分任务入队），是另一条入站边界。
 
 避免使用：校验插件、结果校验接口（指代协议端点时会混淆）。
 
@@ -171,7 +206,7 @@ worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求�
 
 ## 配置删除保护（config delete protection）
 
-只要 `task` 表存在引用该 `agent_config_id` 的行（无论任务状态），管理端删除配置就返回 409，错误体为 `ApiResult`，文案为「agent 配置已被 N 个任务引用，禁止删除」。数据库用 `ON DELETE RESTRICT` 外键兜底，避免并发创建任务时漏检。
+只要 `task` 表存在引用该 `agent_config_id` 的行（无论任务状态），管理端删除配置就返回 409，错误体为 `ApiResult`，文案为「agent 配置已被 N 个任务引用，禁止删除」。数据库用 `ON DELETE RESTRICT` 外键兜底，避免并发创建任务时漏检。判分任务的 `agent_config_id` 为 `null`，因此不参与这条计数，也不会被计数报告出来。
 
 避免使用：引用检查、级联删除。
 
@@ -185,7 +220,7 @@ agent 配置面向人和管理端前端的输出形状：`agent_config_id`、`na
 
 ## 任务管理视图（task admin view）
 
-任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。不含 `agent_config_name`，也不含 `lease_seconds`。
+任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。判分任务的 `agent_config_id` 为 `null`，`source_task_id` 指向来源生成任务的编号；生成任务的 `source_task_id` 为 `null`。列表不分执行器过滤，生成与判分任务一同返回。不含 `agent_config_name`，也不含 `lease_seconds`。
 
 避免使用：任务详情（列表也叫详情时）、任务视图（会与任务信封混淆）。
 
@@ -215,7 +250,9 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 ## 本轮范围（this round）
 
-本轮交付 **attempt 与 exhausted 重新入队**：`task` 表新增 `attempt` 列（`pending` 为 0、领取加一、硬编码上限 3）；`expired` 行回到可领取队列并可被任何 worker 重领，重领时覆盖归属三列并把 `attempt` 加一；租约到期且 `attempt = 3` 的行落终态 `exhausted`；heartbeat 与 complete 请求体新增必填 `attempt`，两张判定表按「`attempt` 小于当前 410 / 大于当前 409「执行编号冲突」/ 相等再比 `worker_id` 与租约」执行，409 文案拆成「任务不属于该 worker」与「执行编号冲突」；任务信封与任务管理视图都加 `attempt`，管理端 status 取值加 `exhausted`；V7 迁移重建 `task` 队列表与 CHECK（`expired` 只允许 `attempt` 1..2，`exhausted` 要求 3），队列索引改为 `(status, executor)`，领取不再 `ORDER BY`。明确不在本轮：`exhausted` / `failed` 的人工重推（重置回 `pending`）、尝试历史表、`task_result` 记录 `attempt`、同一 worker 的领取回避、重领退避延迟、判分自动入队、前端页面、worker 注册；MyCode 的 worker 代码不改（worker 需自行补上 `attempt` 的回传）。
+本轮交付 **判分任务自动入队**：`task` 表新增 `source_task_id`（可空、自引用外键 `ON DELETE RESTRICT`、`UNIQUE(source_task_id)`）与一条 CHECK（`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`）；`agent_config_id` 从 NOT NULL 放开为可空（外键保留），判分任务该列为 `null`；V8 迁移只加列与约束、不清空旧行（已有行都是生成任务，`source_task_id` 自然为 `null`）；生成任务 complete 在同一事务内落终态、插结果行、创建判分任务（`pending` / `attempt = 0` / 归属三列全空 / `payload` = 生成载荷八字段 + `result.model_patch`），触发范围见「判分任务」；complete 响应体新增 `judge_task_id`（键总是出现，无判分任务时为 `null`，幂等重复提交回读同一个编号）；结果校验器接口加 `status` 入参，`swebench_generate` 的 `ok` 要求 `result.model_patch` 是字符串（可为空串）、`error` 不要求；新增 `swebench_judge` 结果校验器（`instance_id` 恒校验，`ok` 要求 `result.resolved` 是布尔值）；新增 `SwebenchJudgePayloadValidator`（九字段严格、`model_patch` 必为字符串可为空）在建判分任务前跑一遍；任务信封 schema 按 `executor` 分流两份载荷定义、`agent_config_id` 改 nullable；管理端任务列表项与详情都加 `source_task_id`（列表不加过滤参数，生成与判分任务一同返回）；任务信封与判分任务都不下发 `source_task_id`。明确不在本轮：任何主动创建判分任务的入口、判分失败后的重判 / 重推、按 `executor` 或 `source_task_id` 过滤列表、前端页面、MyCode 的 worker 代码不改（worker 需自行实现 `swebench_judge` 执行器并回传 `resolved` 与 `model_patch` 缺省时的处理）。
+
+上一轮（attempt 与 exhausted 重新入队）已交付：`task` 表新增 `attempt` 列（`pending` 为 0、领取加一、硬编码上限 3）；`expired` 行回到可领取队列并可被任何 worker 重领，重领时覆盖归属三列并把 `attempt` 加一；租约到期且 `attempt = 3` 的行落终态 `exhausted`；heartbeat 与 complete 请求体新增必填 `attempt`，两张判定表按「`attempt` 小于当前 410 / 大于当前 409「执行编号冲突」/ 相等再比 `worker_id` 与租约」执行，409 文案拆成「任务不属于该 worker」与「执行编号冲突」；任务信封与任务管理视图都加 `attempt`，管理端 status 取值加 `exhausted`；V7 迁移重建 `task` 队列表与 CHECK（`expired` 只允许 `attempt` 1..2，`exhausted` 要求 3），队列索引改为 `(status, executor)`，领取不再 `ORDER BY`。明确不在本轮：`exhausted` / `failed` 的人工重推（重置回 `pending`）、尝试历史表、`task_result` 记录 `attempt`、同一 worker 的领取回避、重领退避延迟、判分自动入队、前端页面、worker 注册；MyCode 的 worker 代码不改（worker 需自行补上 `attempt` 的回传）。
 
 上一轮（结果回传重构）已交付：`POST /api/tasks/{task_id}/complete` 四键请求体（现为 `worker_id` / `attempt` / `status` / `result`）、三列 `task_result` 表、按 `executor` 分派的结果校验器，以及 `GET /api/admin/tasks/{task_id}/result`。
 

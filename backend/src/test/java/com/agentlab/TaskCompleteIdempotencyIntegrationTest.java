@@ -59,7 +59,7 @@ class TaskCompleteIdempotencyIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, firstBody);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(resultOf(taskId)).isEqualTo(resultBefore);
         assertThat(resultOf(taskId).get("completed_at")).isEqualTo(resultBefore.get("completed_at"));
         assertThat(taskRowOf(taskId).get("updated_at"))
@@ -116,7 +116,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                 body("worker-restart", "ok", swebenchResult("restart__case-1", "again")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
         assertThat(countResults(taskId)).isEqualTo(1);
     }
@@ -132,7 +132,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                 body("worker-dup4", "ok", swebenchResult("wrong__case-99", "second")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted");
+        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
         assertThat(response.getBody().get("accepted")).isEqualTo(true);
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
     }
@@ -271,7 +271,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval ? second))",
-                taskId, configId, "{\"instance_id\":\"" + instanceId + "\"}", workerId, leaseOffsetSeconds);
+                taskId, configId, TestPayloads.generate(instanceId), workerId, leaseOffsetSeconds);
         return taskId;
     }
 

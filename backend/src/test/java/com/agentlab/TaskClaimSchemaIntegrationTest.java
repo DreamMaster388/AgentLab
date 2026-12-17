@@ -38,7 +38,9 @@ class TaskClaimSchemaIntegrationTest {
                 String.class);
 
         assertThat(nullableColumns).contains("worker_id", "claimed_at", "lease_expires_at");
-        assertThat(nullableColumns).doesNotContain("task_id", "agent_config_id", "executor", "payload", "status");
+        // agent_config_id 与 source_task_id 自判分轮起允许为空（判分任务不读配置、必须带来源）
+        assertThat(nullableColumns).contains("agent_config_id", "source_task_id");
+        assertThat(nullableColumns).doesNotContain("task_id", "executor", "payload", "status");
     }
 
     @Test

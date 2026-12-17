@@ -6,8 +6,9 @@ info:
   description: |
     AgentLab 平台与 Worker 之间的任务接口。
 
-    本轮只覆盖 **生成链路**：平台下发一条 SWE-bench 实例任务 → worker 领取 → 在容器内执行 → 交回补丁与核心指标。
-    判分（`swebench_judge`）已在执行器枚举与载荷字段中预留，但本轮的端点行为不包含自动入队判分任务。
+    覆盖**生成链路**与**判分链路**：平台下发一条 SWE-bench 实例任务 → worker 领取 → 在容器内执行 → 交回补丁与核心指标；
+    生成任务提交 `status: "ok"` 时，平台在同一个事务里自动入队一条 `swebench_judge` 判分任务，其载荷是生成载荷加上刚产出的
+    `model_patch`，判分任务走同一套 claim / heartbeat / complete。平台不提供任何主动创建判分任务的入口。
 
     ## 约定
 
@@ -59,7 +60,8 @@ paths:
       description: |
         worker 上报自己的能力并领取一个任务。
 
-        - 平台只分配 `executor` 落在请求体 `executors` 里的任务。
+        - 平台只分配 `executor` 落在请求体 `executors` 里的任务：生成任务只被声明了 `swebench_generate` 的 worker 领到，判分任务只被声明了 `swebench_judge` 的 worker 领到。
+        - 判分任务的信封与生成任务同形，但 `agent_config_id` 为 `null`（判分不读配置）；信封里不出现 `source_task_id`。
         - 长轮询：无任务时按 `wait_seconds`（缺省 30，上限 60）挂起，超时返回 204；`wait_seconds: 0` 表示短轮询、立即返回。
         - 请求体本身即 worker 能力声明，不另设注册端点。
         - 同一任务在租约内不会被重复分配。
@@ -82,6 +84,8 @@ paths:
               examples:
                 swebench_generate:
                   $ref: './examples/task-envelope/astropy-12907.json'
+                swebench_judge:
+                  $ref: './examples/task-envelope/astropy-12907-judge.json'
         '204':
           description: 等待超时，当前没有可分配给该 worker 的任务（无响应体）
         '400':
@@ -162,8 +166,10 @@ paths:
 
         - 请求体中的 `worker_id` 与 `attempt` 必须与领取任务时一致。
         - 重复提交已完成的任务、且 `attempt` 等于当前、`worker_id` 一致时返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
-        - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器，本轮只有 `swebench_generate`，它只要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个。
-        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态并插入结果行。
+        - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器。`swebench_generate` 要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个，且 `status = ok` 时还要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求；`swebench_judge` 同样校验 `instance_id`，`status = ok` 时还要求 `result.resolved` 是布尔值，`status = error` 只校验 `instance_id`。两个校验器都放行未知字段。
+        - 生成任务提交 `status: "ok"` 时，平台在同一个事务里落终态、插结果行、并创建一条 `swebench_judge` 判分任务（载荷 = 生成载荷八字段原样 + `result.model_patch`，`agent_config_id` 为空，`source_task_id` 指向该生成任务）；三件事要么全成要么全不成。完整触发范围见 `contracts/README.md`。
+        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态、插入结果行、生成任务 `ok` 时再插入判分任务。
+        - 响应恒含 `judge_task_id`（无判分任务时为 `null`）：生成任务首次或幂等重复 `ok` 提交时给出判分任务编号，重复提交返回与首次相同的编号且不新建；`error`、判分任务自身完成、以及拒绝路径上该字段不出现（拒绝响应是错误体）。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -184,6 +190,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CompleteResponse'
+              examples:
+                generateOk:
+                  value:
+                    accepted: true
+                    judge_task_id: b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e
+                errorOrJudge:
+                  value:
+                    accepted: true
+                    judge_task_id: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -244,6 +259,97 @@ paths:
                   $ref: './examples/agent-config/full.json'
         '404':
           $ref: '#/components/responses/AgentConfigNotFound'
+
+  /api/admin/tasks:
+    get:
+      tags: [admin-tasks]
+      operationId: listAdminTasks
+      summary: 查询任务列表
+      description: |
+        管理端任务列表：响应包管理端统一包装体 `{code, message, data}`，`data` 是分页结果，
+        返回全部执行器的任务，不按执行器或来源过滤；生成任务与判分任务混排，按创建时间倒序。
+        `page` 缺省 1、`size` 缺省 20，越界值夹紧到合法范围（`page >= 1`、`1 <= size <= 100`），
+        非整数参数返回 400 包装体。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码，缺省 1，小于 1 时夹紧到 1。
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数，缺省 20，超过 100 夹紧到 100。
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskListResponse'
+        '400':
+          description: 分页参数不是整数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: "参数 page 不合法"
+                data: null
+        '500':
+          description: 平台内部错误；管理端收到的是包装体错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 500
+                message: 服务器内部错误
+                data: null
+
+  /api/admin/tasks/{task_id}:
+    get:
+      tags: [admin-tasks]
+      operationId: getAdminTask
+      summary: 查询任务详情
+      description: |
+        管理端任务详情：列表项字段加完整 `payload`。判分任务的 `agent_config_id` 为 `null`、
+        `source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。
+      parameters:
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskDetailResponse'
+        '404':
+          description: 任务不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 任务不存在
+                data: null
+        '500':
+          description: 平台内部错误；管理端收到的是包装体错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 500
+                message: 服务器内部错误
+                data: null
 
   /api/admin/tasks/{task_id}/result:
     get:
@@ -323,20 +429,7 @@ components:
           description: 续租后的剩余租约时长（秒），自本次心跳时刻起算。
 
     CompleteResponse:
-      type: object
-      additionalProperties: false
-      required: [accepted]
-      properties:
-        accepted:
-          type: boolean
-          description: 平台是否已接收该结果。重复提交已完成任务时同样为 `true`。
-        judge_task_id:
-          type: string
-          format: uuid
-          nullable: true
-          description: |
-            预留：生成成功后自动入队判分任务时返回的判分任务编号。
-            本轮不实现自动入队，该字段不会出现。
+      $ref: './schemas/complete-response.schema.json'
 
     TaskResultView:
       type: object
@@ -369,6 +462,143 @@ components:
           type: string
         data:
           $ref: '#/components/schemas/TaskResultView'
+
+    AdminTaskSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - task_id
+        - agent_config_id
+        - source_task_id
+        - executor
+        - status
+        - attempt
+        - created_at
+        - updated_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        agent_config_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 引用的 agent 配置编号；判分任务不读配置，该字段为 `null`。
+        source_task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 来源生成任务编号；判分任务指向来源，生成任务为 `null`。
+        executor:
+          type: string
+          enum: [swebench_generate, swebench_judge]
+        status:
+          type: string
+          enum: [pending, claimed, expired, succeeded, failed, exhausted]
+        attempt:
+          type: integer
+          minimum: 0
+          maximum: 3
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AdminTaskView:
+      type: object
+      additionalProperties: false
+      required:
+        - task_id
+        - agent_config_id
+        - source_task_id
+        - executor
+        - payload
+        - status
+        - attempt
+        - created_at
+        - updated_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        agent_config_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 引用的 agent 配置编号；判分任务不读配置，该字段为 `null`。
+        source_task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: 来源生成任务编号；判分任务指向来源，生成任务为 `null`。
+        executor:
+          type: string
+          enum: [swebench_generate, swebench_judge]
+        payload:
+          type: object
+          additionalProperties: true
+          description: 任务载荷，形状按 `executor` 区分；判分任务为生成载荷八字段加 `model_patch`。
+        status:
+          type: string
+          enum: [pending, claimed, expired, succeeded, failed, exhausted]
+        attempt:
+          type: integer
+          minimum: 0
+          maximum: 3
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AdminTaskPage:
+      type: object
+      additionalProperties: false
+      required: [page, size, total, items]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminTaskSummary'
+
+    AdminTaskListResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminTaskPage'
+
+    AdminTaskDetailResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminTaskView'
 
     AdminError:
       type: object

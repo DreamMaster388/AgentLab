@@ -21,6 +21,10 @@ public interface ResultValidator {
     /**
      * 校验结果体；不合规抛
      * {@link com.agentlab.common.BadRequestException}，一律 400，文案由子类给出。
+     *
+     * <p>{@code status} 是请求体的 {@code ok} / {@code error}，只作形状规则的入参：
+     * 「{@code ok} 必须带某个字段」这类规则只能看着它判；校验器不改 {@code status}，
+     * 也不决定任务终态。
      */
-    void validate(Task task, JsonNode result);
+    void validate(Task task, String status, JsonNode result);
 }

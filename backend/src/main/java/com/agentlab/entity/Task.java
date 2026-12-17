@@ -32,7 +32,11 @@ public class Task {
     @TableId(type = IdType.INPUT)
     private String taskId;
 
+    /** 引用的配置编号；判分任务不读配置，该列为空。 */
     private String agentConfigId;
+
+    /** 来源生成任务编号：判分任务指向它的来源，生成任务自身为空。 */
+    private String sourceTaskId;
 
     private String executor;
 

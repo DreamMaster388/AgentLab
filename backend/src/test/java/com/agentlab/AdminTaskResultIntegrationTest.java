@@ -65,6 +65,7 @@ class AdminTaskResultIntegrationTest {
         String taskId = claimedTask("worker-admin-extra", "admin__case-8");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("instance_id", "admin__case-8");
+        result.put("model_patch", "patch");
         result.put("nested", Map.of("k", List.of(1, 2, 3)));
         result.put("unknown_metric", 12.5);
         complete(taskId, body("worker-admin-extra", "ok", result));
@@ -147,14 +148,14 @@ class AdminTaskResultIntegrationTest {
 
         Map<String, Object> detail = dataOf(restTemplate.getForEntity("/api/admin/tasks/" + taskId, Map.class));
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
 
         ResponseEntity<Map> list = restTemplate.getForEntity(
                 "/api/admin/tasks?page=1&size=5", Map.class);
         Map<String, Object> page = (Map<String, Object>) list.getBody().get("data");
         Map<String, Object> first = ((List<Map<String, Object>>) page.get("items")).get(0);
         assertThat(first).containsOnlyKeys(
-                "task_id", "agent_config_id", "executor", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "executor", "status", "attempt", "created_at", "updated_at");
     }
 
     // ---------- helpers ----------
@@ -226,7 +227,7 @@ class AdminTaskResultIntegrationTest {
                         + "worker_id, claimed_at, lease_expires_at) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
                         + "date_add(now(3), interval 60 second))",
-                taskId, newConfig(), "{\"instance_id\":\"" + instanceId + "\"}", workerId);
+                taskId, newConfig(), TestPayloads.generate(instanceId), workerId);
         return taskId;
     }
 }
