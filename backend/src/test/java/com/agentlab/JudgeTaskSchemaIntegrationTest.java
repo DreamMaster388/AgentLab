@@ -65,7 +65,7 @@ class JudgeTaskSchemaIntegrationTest {
         for (Map<String, Object> fk : fks) {
             byColumn.put(String.valueOf(fk.get("column_name")), fk);
         }
-        assertThat(byColumn).containsOnlyKeys("agent_config_id", "source_task_id");
+        assertThat(byColumn).containsOnlyKeys("agent_config_id", "source_task_id", "dataset_id");
         Map<String, Object> selfFk = byColumn.get("source_task_id");
         assertThat(selfFk.get("referenced_table_name")).isEqualTo("task");
         assertThat(selfFk.get("referenced_column_name")).isEqualTo("task_id");
@@ -97,17 +97,19 @@ class JudgeTaskSchemaIntegrationTest {
     void executorAndSourceTaskIdAreCoupled() {
         String generateId = insertGenerateTask();
 
+        TestDatasets.ensure(jdbcTemplate);
         assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt) "
-                        + "values (?, null, null, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, null, null, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
                 UUID.randomUUID().toString()))
                 .as("判分任务缺来源应被拒绝")
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("chk_task_source_task");
 
+        TestDatasets.ensure(jdbcTemplate);
         assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt) "
-                        + "values (?, null, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, null, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
                 UUID.randomUUID().toString(), generateId))
                 .as("生成任务带来源应被拒绝")
                 .isInstanceOf(DataAccessException.class)
@@ -139,21 +141,24 @@ class JudgeTaskSchemaIntegrationTest {
     /** 造一条带配置引用的生成任务行（直接 SQL，避免依赖创建接口的载荷校验）。 */
     private String insertGenerateTask() {
         String configId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
                 configId, "溯源-" + configId.substring(0, 8));
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt) "
-                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
                 taskId, configId);
         return taskId;
     }
 
     private void insertJudgeTask(String sourceTaskId) {
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt) "
-                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
                 UUID.randomUUID().toString(), sourceTaskId);
     }
 

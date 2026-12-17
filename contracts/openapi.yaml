@@ -47,7 +47,9 @@ tags:
   - name: tasks
     description: 任务领取、续租与结果回传
   - name: admin-tasks
-    description: 管理端任务查询（响应使用管理端包装体）
+    description: 管理端任务查询与创建（响应使用管理端包装体）
+  - name: admin-datasets
+    description: 管理端数据集与数据集实例只读查询（响应使用管理端包装体）
   - name: agent-configs
     description: agent 配置解析
 
@@ -167,7 +169,7 @@ paths:
         - 请求体中的 `worker_id` 与 `attempt` 必须与领取任务时一致。
         - 重复提交已完成的任务、且 `attempt` 等于当前、`worker_id` 一致时返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
         - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器。`swebench_generate` 要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个，且 `status = ok` 时还要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求；`swebench_judge` 同样校验 `instance_id`，`status = ok` 时还要求 `result.resolved` 是布尔值，`status = error` 只校验 `instance_id`。两个校验器都放行未知字段。
-        - 生成任务提交 `status: "ok"` 时，平台在同一个事务里落终态、插结果行、并创建一条 `swebench_judge` 判分任务（载荷 = 生成载荷八字段原样 + `result.model_patch`，`agent_config_id` 为空，`source_task_id` 指向该生成任务）；三件事要么全成要么全不成。完整触发范围见 `contracts/README.md`。
+        - 生成任务提交 `status: "ok"` 时，平台在同一个事务里落终态、插结果行、并创建一条 `swebench_judge` 判分任务（按任务的 `(dataset_id, instance_id)` 再读同一数据集实例解析 16 字段样本 + `result.model_patch`，`agent_config_id` 为空，`source_task_id` 指向该生成任务，并带上相同的 `dataset_id` / `instance_id`）；三件事要么全成要么全不成。完整触发范围见 `contracts/README.md`。
         - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态、插入结果行、生成任务 `ok` 时再插入判分任务。
         - 响应恒含 `judge_task_id`（无判分任务时为 `null`）：生成任务首次或幂等重复 `ok` 提交时给出判分任务编号，重复提交返回与首次相同的编号且不新建；`error`、判分任务自身完成、以及拒绝路径上该字段不出现（拒绝响应是错误体）。
       parameters:
@@ -268,6 +270,7 @@ paths:
       description: |
         管理端任务列表：响应包管理端统一包装体 `{code, message, data}`，`data` 是分页结果，
         返回全部执行器的任务，不按执行器或来源过滤；生成任务与判分任务混排，按创建时间倒序。
+        列表项含 `dataset_id` 与 `instance_id`（任务绑定的数据集实例）。
         `page` 缺省 1、`size` 缺省 20，越界值夹紧到合法范围（`page >= 1`、`1 <= size <= 100`），
         非整数参数返回 400 包装体。
       parameters:
@@ -313,6 +316,124 @@ paths:
                 message: 服务器内部错误
                 data: null
 
+    post:
+      tags: [admin-tasks]
+      operationId: createAdminTask
+      summary: 创建生成任务
+      description: |
+        管理端创建生成任务：入参是配置编号 + 数据集编号 + 实例编号，平台按 `(dataset_id, instance_id)`
+        查 `dataset_instance`、解析它的 `data`（16 字段原始样本，不含金标 `patch`）作为任务载荷落库。
+        旧的 `payload` 字段不再支持（传了被宽松忽略）。`executor` 固定 `swebench_generate`、`status` 固定
+        `pending`；其余多余字段（`executor` / `task_id` / `created_at` 等）宽松忽略。
+        缺 `agent_config_id` / `dataset_id` / `instance_id` 返回 400 包装体；数据集实例或配置不存在返回 404 包装体。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+      responses:
+        '201':
+          description: 创建成功，返回完整任务管理视图（含解析出的 `payload`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminTaskDetailResponse'
+        '400':
+          description: 缺必填字段，或实例样本不符合载荷校验器
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: dataset_id 必填
+                data: null
+        '404':
+          description: 数据集实例或 agent 配置不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 数据集实例不存在
+                data: null
+
+  /api/admin/datasets:
+    get:
+      tags: [admin-datasets]
+      operationId: listAdminDatasets
+      summary: 数据集列表
+      description: |
+        管理端数据集列表：响应包管理端统一包装体，`data` 是全部数据集的数组（不分页），
+        按 `id` 升序，每项四字段：`id`、`name`、`revision`、`instance_count`。本轮不提供增删改入口。
+      responses:
+        '200':
+          description: 数据集列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminDatasetListResponse'
+
+  /api/admin/datasets/{dataset_id}/instances:
+    get:
+      tags: [admin-datasets]
+      operationId: listAdminDatasetInstances
+      summary: 数据集实例分页
+      description: |
+        管理端查看某数据集的实例清单：分页参数口径与任务列表一致（`page` 缺省 1、`size` 缺省 20、
+        越界夹紧、非整数 400 包装体），响应为统一分页形状（`page` / `size` / `total` / `items`），
+        按 `instance_id` 升序，列表项只含 `id` / `dataset_id` / `instance_id`（不返回 `data`）。
+        数据集不存在返回 404。
+      parameters:
+        - name: dataset_id
+          in: path
+          required: true
+          description: 数据集编号（可读 slug，如 `swebenchlite`）
+          schema:
+            type: string
+            minLength: 1
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 实例分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminDatasetInstancePageResponse'
+        '400':
+          description: 分页参数不是整数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: "参数 page 不合法"
+                data: null
+        '404':
+          description: 数据集不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 数据集不存在
+                data: null
+
   /api/admin/tasks/{task_id}:
     get:
       tags: [admin-tasks]
@@ -321,6 +442,7 @@ paths:
       description: |
         管理端任务详情：列表项字段加完整 `payload`。判分任务的 `agent_config_id` 为 `null`、
         `source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。
+        生成与判分任务都带 `dataset_id` 与 `instance_id`（各自那条数据集实例）。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       responses:
@@ -470,6 +592,8 @@ components:
         - task_id
         - agent_config_id
         - source_task_id
+        - dataset_id
+        - instance_id
         - executor
         - status
         - attempt
@@ -489,6 +613,12 @@ components:
           format: uuid
           nullable: true
           description: 来源生成任务编号；判分任务指向来源，生成任务为 `null`。
+        dataset_id:
+          type: string
+          description: 所属数据集编号。
+        instance_id:
+          type: string
+          description: 数据集内的实例编号。
         executor:
           type: string
           enum: [swebench_generate, swebench_judge]
@@ -513,6 +643,8 @@ components:
         - task_id
         - agent_config_id
         - source_task_id
+        - dataset_id
+        - instance_id
         - executor
         - payload
         - status
@@ -536,10 +668,16 @@ components:
         executor:
           type: string
           enum: [swebench_generate, swebench_judge]
+        dataset_id:
+          type: string
+          description: 所属数据集编号。
+        instance_id:
+          type: string
+          description: 数据集内的实例编号。
         payload:
           type: object
           additionalProperties: true
-          description: 任务载荷，形状按 `executor` 区分；判分任务为生成载荷八字段加 `model_patch`。
+          description: 任务载荷，形状按 `executor` 区分：完整实例记录 16 字段（不含金标 `patch`），判分任务再加 `model_patch`。
         status:
           type: string
           enum: [pending, claimed, expired, succeeded, failed, exhausted]
@@ -553,6 +691,106 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    CreateTaskRequest:
+      type: object
+      additionalProperties: false
+      required: [agent_config_id, dataset_id, instance_id]
+      properties:
+        agent_config_id:
+          type: string
+          format: uuid
+          description: 引用的 agent 配置编号。
+        dataset_id:
+          type: string
+          minLength: 1
+          description: 数据集编号（如 `swebenchlite`）。
+        instance_id:
+          type: string
+          minLength: 1
+          description: 数据集内的实例编号（如 `astropy__astropy-12907`）。
+
+    AdminDatasetView:
+      type: object
+      additionalProperties: false
+      required: [id, name, revision, instance_count]
+      properties:
+        id:
+          type: string
+          description: 数据集编号（可读 slug）。
+        name:
+          type: string
+          description: 展示名。
+        revision:
+          type: string
+          description: 数据集版本。
+        instance_count:
+          type: integer
+          minimum: 0
+          description: 样本数量。
+
+    AdminDatasetListResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminDatasetView'
+
+    AdminDatasetInstanceSummary:
+      type: object
+      additionalProperties: false
+      required: [id, dataset_id, instance_id]
+      properties:
+        id:
+          type: string
+          description: 数据集实例主键（`<dataset_id>:<instance_id>`）。
+        dataset_id:
+          type: string
+          description: 所属数据集编号。
+        instance_id:
+          type: string
+          description: 数据集内的实例编号。
+
+    AdminDatasetInstancePage:
+      type: object
+      additionalProperties: false
+      required: [page, size, total, items]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminDatasetInstanceSummary'
+
+    AdminDatasetInstancePageResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/AdminDatasetInstancePage'
 
     AdminTaskPage:
       type: object

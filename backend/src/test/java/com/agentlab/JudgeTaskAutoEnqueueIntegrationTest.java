@@ -66,11 +66,16 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         Map<String, Object> judgePayload = parseMap(String.valueOf(judgeRow.get("payload")));
         assertThat(judgePayload).containsOnlyKeys(
                 "instance_id", "image", "problem_statement", "eval_script",
-                "test_patch", "test_files", "FAIL_TO_PASS", "PASS_TO_PASS", "model_patch");
+                "test_patch", "FAIL_TO_PASS", "PASS_TO_PASS",
+                "repo", "version", "log_parser", "eval_type",
+                "base_commit", "environment_setup_commit", "created_at", "difficulty", "hints_text",
+                "model_patch");
         assertThat(judgePayload.get("model_patch")).isEqualTo("diff --git a/x b/x\n+fix\n");
         Map<String, Object> generatePayload = payloadOf(taskId);
         for (String key : List.of("instance_id", "image", "problem_statement", "eval_script",
-                "test_patch", "test_files", "FAIL_TO_PASS", "PASS_TO_PASS")) {
+                "test_patch", "FAIL_TO_PASS", "PASS_TO_PASS",
+                "repo", "version", "log_parser", "eval_type",
+                "base_commit", "environment_setup_commit", "created_at", "difficulty", "hints_text")) {
             assertThat(judgePayload.get(key)).as("载荷字段 %s 与生成载荷一致", key)
                     .isEqualTo(generatePayload.get(key));
         }
@@ -109,9 +114,12 @@ class JudgeTaskAutoEnqueueIntegrationTest {
     }
 
     @Test
-    @DisplayName("判分任务建不出来（生成载荷不全导致判分载荷校验不过）时整次提交回滚：终态与结果行都不留下")
+    @DisplayName("判分任务建不出来（引用的数据集实例样本不全导致判分载荷校验不过）时整次提交回滚：终态与结果行都不留下")
     void judgeCreationFailureRollsBackWholeSubmission() {
-        // 绕过创建接口直接写一条载荷缺字段的已领生成任务（正常路径下创建时就会被拒）
+        // 绕过创建接口直接写一条坏样本的数据集实例（创建任务时就会被载荷校验器拒掉）
+        String datasetId = "bad-" + UUID.randomUUID();
+        TestDatasets.insertInstance(jdbcTemplate, datasetId, "gen__rollback-1",
+                "{\"instance_id\":\"gen__rollback-1\"}");
         String configId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
@@ -119,10 +127,11 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second))",
-                taskId, configId, "{\"instance_id\":\"gen__rollback-1\"}", "worker-gen-rollback");
+                        + "date_add(now(3), interval 60 second), ?, ?)",
+                taskId, configId, TestPayloads.generate("gen__rollback-1"), "worker-gen-rollback",
+                datasetId, "gen__rollback-1");
 
         ResponseEntity<Map> response = complete(taskId,
                 body("worker-gen-rollback", "ok", generateResult("gen__rollback-1", "patch")));
@@ -204,6 +213,30 @@ class JudgeTaskAutoEnqueueIntegrationTest {
                 .isEqualTo(resultBefore);
     }
 
+    @Test
+    @DisplayName("判分载荷按任务行的 (dataset_id, instance_id) 回读数据集实例解析，而不是复拷生成任务载荷快照")
+    void judgePayloadComesFromDatasetInstanceReread() {
+        String instanceId = "gen__reread-1";
+        String generatorPayload = TestPayloads.generate(instanceId);
+        String taskId = claimedGenerateTask("worker-gen-reread", instanceId);
+        String datasetId = jdbcTemplate.queryForObject(
+                "select dataset_id from task where task_id = ?", String.class, taskId);
+
+        // 任务落库后把数据集实例的样本换掉：判分入队若复拷生成任务载荷，就会看到旧样本
+        String replaced = generatorPayload.replace("issue text", "new instance text");
+        jdbcTemplate.update("update dataset_instance set data = cast(? as json) where id = ?",
+                replaced, datasetId + ":" + instanceId);
+
+        ResponseEntity<Map> response = complete(taskId,
+                body("worker-gen-reread", "ok", generateResult(instanceId, "p")));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String judgeTaskId = judgeTaskIdOf(response);
+        Map<String, Object> judgePayload = payloadOf(judgeTaskId);
+        assertThat(judgePayload.get("problem_statement")).isEqualTo("new instance text");
+        assertThat(judgePayload.get("model_patch")).isEqualTo("p");
+    }
+
     // ---------- helpers ----------
 
     private ResponseEntity<Map> complete(String taskId, Map<String, Object> body) {
@@ -236,27 +269,25 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         return result;
     }
 
-    /** 造一条已领的生成任务（八字段载荷、真实配置引用、租约 60 秒）。 */
+    /** 造一条已领的生成任务（十六字段载荷、真实配置引用、租约 60 秒）与它引用的数据集实例。 */
     private String claimedGenerateTask(String workerId, String instanceId) {
+        return claimedGenerateTaskWithPayload(workerId, instanceId, TestPayloads.generate(instanceId));
+    }
+
+    /** 同上，但载荷由用例指定（用于构造坏实例样本）。 */
+    private String claimedGenerateTaskWithPayload(String workerId, String instanceId, String payloadJson) {
         String configId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
                 configId, "判分入队-" + configId.substring(0, 8));
         String taskId = UUID.randomUUID().toString();
-        String payload = "{\"instance_id\":\"" + instanceId + "\","
-                + "\"image\":\"swebench/example:latest\","
-                + "\"problem_statement\":\"issue text\","
-                + "\"eval_script\":\"source /opt/miniconda3/bin/activate\","
-                + "\"test_patch\":\"\","
-                + "\"test_files\":[],"
-                + "\"FAIL_TO_PASS\":[\"tests/test_x.py::test_ok\"],"
-                + "\"PASS_TO_PASS\":[\"tests/test_x.py::test_keep\"]}";
+        String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, parseMap(payloadJson));
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second))",
-                taskId, configId, payload, workerId);
+                        + "date_add(now(3), interval 60 second), ?, ?)",
+                taskId, configId, payloadJson, workerId, datasetId, instanceId);
         return taskId;
     }
 

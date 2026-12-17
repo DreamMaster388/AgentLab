@@ -7,8 +7,10 @@ import com.agentlab.dto.AdminTaskView;
 import com.agentlab.dto.CreateTaskRequest;
 import com.agentlab.dto.PageResult;
 import com.agentlab.entity.AgentConfig;
+import com.agentlab.entity.DatasetInstance;
 import com.agentlab.entity.Task;
 import com.agentlab.mapper.AgentConfigMapper;
+import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.validation.SwebenchPayloadValidator;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -19,6 +21,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -47,19 +51,31 @@ public class TaskService {
 
     private final AgentConfigMapper agentConfigMapper;
 
+    private final DatasetInstanceMapper datasetInstanceMapper;
+
     private final SwebenchPayloadValidator payloadValidator;
 
     /**
-     * 校验载荷与引用的配置后落库，返回完整任务视图。
+     * 按数据集实例解析出载荷、校验配置与载荷后落库，返回完整任务视图。
      *
-     * <p>引用的配置不存在时抛 {@link NotFoundException}，此时不落行。
+     * <p>载荷取自 {@code dataset_instance.data}（16 字段、剔除金标补丁的原始样本），
+     * 不接收调用方手写的载荷。引用的数据集实例或配置不存在时抛 {@link NotFoundException}，
+     * 此时不落行。
      */
     @Transactional
     public AdminTaskView create(CreateTaskRequest request) {
-        if (request.getAgentConfigId() == null || request.getAgentConfigId().isBlank()) {
-            throw new BadRequestException("agent_config_id 必填");
+        requireText(request.getAgentConfigId(), "agent_config_id");
+        requireText(request.getDatasetId(), "dataset_id");
+        requireText(request.getInstanceId(), "instance_id");
+
+        DatasetInstance instance = findInstance(request.getDatasetId(), request.getInstanceId());
+        if (instance == null) {
+            throw new NotFoundException("数据集实例不存在");
         }
-        payloadValidator.validate(request.getPayload());
+        // 从实例 data 原样拷贝一份当载荷：不裁剪键、不归一化，形状由载荷校验器把关
+        Map<String, Object> payload = instance.getData() == null
+                ? null : new LinkedHashMap<>(instance.getData());
+        payloadValidator.validate(payload);
 
         AgentConfig config = agentConfigMapper.selectById(request.getAgentConfigId());
         if (config == null) {
@@ -69,8 +85,10 @@ public class TaskService {
         Task entity = new Task();
         entity.setTaskId(UUID.randomUUID().toString());
         entity.setAgentConfigId(request.getAgentConfigId());
+        entity.setDatasetId(request.getDatasetId());
+        entity.setInstanceId(request.getInstanceId());
         entity.setExecutor(EXECUTOR_SWEBENCH_GENERATE);
-        entity.setPayload(request.getPayload());
+        entity.setPayload(payload);
         entity.setStatus(STATUS_PENDING);
         entity.setAttempt(0);
 
@@ -99,6 +117,21 @@ public class TaskService {
         }
         String message = sqlException.getMessage();
         return message != null && message.contains("fk_task_agent_config");
+    }
+
+    /**
+     * 按 (dataset_id, instance_id) 取数据集实例；生成任务创建与判分入队都用这个入口回读同一实例。
+     */
+    private DatasetInstance findInstance(String datasetId, String instanceId) {
+        return datasetInstanceMapper.selectOne(new LambdaQueryWrapper<DatasetInstance>()
+                .eq(DatasetInstance::getDatasetId, datasetId)
+                .eq(DatasetInstance::getInstanceId, instanceId));
+    }
+
+    private static void requireText(String value, String field) {
+        if (value == null || value.isBlank()) {
+            throw new BadRequestException(field + " 必填");
+        }
     }
 
     /**

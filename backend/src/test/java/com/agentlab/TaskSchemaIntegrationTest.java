@@ -57,8 +57,8 @@ class TaskSchemaIntegrationTest {
     void taskColumnsMatchSpec() {
         Map<String, Map<String, Object>> columns = columnsOf("task");
 
-        assertThat(columns).hasSize(12);
-        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt", "source_task_id");
+        assertThat(columns).hasSize(14);
+        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt", "source_task_id", "dataset_id", "instance_id");
         assertThat(columns).doesNotContainKey("lease_seconds");
 
         Map<String, Object> attempt = columns.get("attempt");
@@ -115,7 +115,7 @@ class TaskSchemaIntegrationTest {
                         + " and kcu.constraint_name = rc.constraint_name "
                         + "where rc.constraint_schema = database() and kcu.table_name = 'task'");
 
-        assertThat(rows).hasSize(2);
+        assertThat(rows).hasSize(3);
         Map<String, Object> fk = rows.stream()
                 .filter(row -> "agent_config_id".equals(row.get("column_name")))
                 .findFirst()
@@ -124,6 +124,14 @@ class TaskSchemaIntegrationTest {
         assertThat(fk.get("referenced_table_name")).isEqualTo("agent_config");
         assertThat(fk.get("referenced_column_name")).isEqualTo("agent_config_id");
         assertThat(String.valueOf(fk.get("delete_rule"))).isEqualToIgnoringCase("RESTRICT");
+
+        Map<String, Object> datasetFk = rows.stream()
+                .filter(row -> "dataset_id".equals(row.get("column_name")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(datasetFk.get("referenced_table_name")).isEqualTo("dataset");
+        assertThat(datasetFk.get("referenced_column_name")).isEqualTo("id");
+        assertThat(String.valueOf(datasetFk.get("delete_rule"))).isEqualToIgnoringCase("RESTRICT");
     }
 
     @Test
@@ -152,8 +160,9 @@ class TaskSchemaIntegrationTest {
     @DisplayName("被任务引用的配置无法用直接 SQL 删除，说明外键兜底生效")
     void directSqlDeleteOfReferencedConfigFails() {
         String configId = createConfig();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload) values (?, ?, ?, ?)",
+                "insert into task (task_id, agent_config_id, executor, payload, dataset_id, instance_id) values (?, ?, ?, ?, 'test-ds', 'test-inst')",
                 UUID.randomUUID().toString(), configId, "swebench_generate", "{\"instance_id\":\"a__b-1\"}");
 
         assertThatThrownBy(() -> jdbcTemplate.update(

@@ -187,9 +187,17 @@ class JudgeTaskLifecycleIntegrationTest {
                 + "\"problem_statement\":\"issue text\","
                 + "\"eval_script\":\"source /opt/miniconda3/bin/activate\","
                 + "\"test_patch\":\"\","
-                + "\"test_files\":[],"
                 + "\"FAIL_TO_PASS\":[\"tests/test_x.py::test_ok\"],"
-                + "\"PASS_TO_PASS\":[\"tests/test_x.py::test_keep\"]}";
+                + "\"PASS_TO_PASS\":[\"tests/test_x.py::test_keep\"],"
+                + "\"repo\":\"astropy/astropy\","
+                + "\"version\":\"4.3\","
+                + "\"log_parser\":\"parse_log_astropy\","
+                + "\"eval_type\":\"pass_and_fail\","
+                + "\"base_commit\":\"d16bfe05a744909de4b27f5875fe0d4ed41ce607\","
+                + "\"environment_setup_commit\":\"298ccb478e6bf092953bca67a3d29dc6c35f6752\","
+                + "\"created_at\":\"2022-03-03T15:14:54Z\","
+                + "\"difficulty\":\"15 min - 1 hour\","
+                + "\"hints_text\":\"\"}";
     }
 
     /** 造一条已完成的生成任务并顺手建出它的判分任务（pending），返回生成任务编号。 */
@@ -200,17 +208,19 @@ class JudgeTaskLifecycleIntegrationTest {
                 configId, "判分生命周期-" + configId.substring(0, 8));
         String generateId = UUID.randomUUID().toString();
         String payload = generatePayload(instanceId);
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'succeeded', 1, "
-                        + "'worker-gen', now(3), date_add(now(3), interval 60 second))",
+                        + "'worker-gen', now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
                 generateId, configId, payload);
         String judgePayload = payload.substring(0, payload.length() - 1)
                 + ",\"model_patch\":\"" + MODEL_PATCH.replace("\\", "\\\\").replace("\n", "\\n") + "\"}";
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt) "
-                        + "values (?, null, ?, 'swebench_judge', cast(? as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, null, ?, 'swebench_judge', cast(? as json), 'pending', 0, 'test-ds', 'test-inst')",
                 UUID.randomUUID().toString(), generateId, judgePayload);
         return generateId;
     }

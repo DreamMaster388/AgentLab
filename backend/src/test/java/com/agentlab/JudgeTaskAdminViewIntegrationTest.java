@@ -109,12 +109,22 @@ class JudgeTaskAdminViewIntegrationTest {
         payload.put("problem_statement", "issue");
         payload.put("eval_script", "source /opt/miniconda3/bin/activate");
         payload.put("test_patch", "");
-        payload.put("test_files", java.util.List.of());
         payload.put("FAIL_TO_PASS", java.util.List.of());
         payload.put("PASS_TO_PASS", java.util.List.of());
+        payload.put("repo", "astropy/astropy");
+        payload.put("version", "4.3");
+        payload.put("log_parser", "parse_log_astropy");
+        payload.put("eval_type", "pass_and_fail");
+        payload.put("base_commit", "d16bfe05a744909de4b27f5875fe0d4ed41ce607");
+        payload.put("environment_setup_commit", "298ccb478e6bf092953bca67a3d29dc6c35f6752");
+        payload.put("created_at", "2022-03-03T15:14:54Z");
+        payload.put("difficulty", "15 min - 1 hour");
+        payload.put("hints_text", "");
+        String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("agent_config_id", configId);
-        body.put("payload", payload);
+        body.put("dataset_id", datasetId);
+        body.put("instance_id", instanceId);
         ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         @SuppressWarnings("unchecked")
@@ -124,9 +134,10 @@ class JudgeTaskAdminViewIntegrationTest {
 
     private String insertJudgeTask(String sourceTaskId) {
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt) "
-                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"astropy__astropy-12907\"}' as json), 'pending', 0)",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
+                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"astropy__astropy-12907\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
                 taskId, sourceTaskId);
         return taskId;
     }

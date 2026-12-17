@@ -148,14 +148,14 @@ class AdminTaskResultIntegrationTest {
 
         Map<String, Object> detail = dataOf(restTemplate.getForEntity("/api/admin/tasks/" + taskId, Map.class));
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
 
         ResponseEntity<Map> list = restTemplate.getForEntity(
                 "/api/admin/tasks?page=1&size=5", Map.class);
         Map<String, Object> page = (Map<String, Object>) list.getBody().get("data");
         Map<String, Object> first = ((List<Map<String, Object>>) page.get("items")).get(0);
         assertThat(first).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "executor", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "status", "attempt", "created_at", "updated_at");
     }
 
     // ---------- helpers ----------
@@ -213,20 +213,22 @@ class AdminTaskResultIntegrationTest {
 
     private String pendingTask() {
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status) "
-                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"admin__case-0\"}' as json), 'pending')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"admin__case-0\"}' as json), 'pending', 'test-ds', 'test-inst')",
                 taskId, newConfig());
         return taskId;
     }
 
     private String claimedTask(String workerId, String instanceId) {
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second))",
+                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
                 taskId, newConfig(), TestPayloads.generate(instanceId), workerId);
         return taskId;
     }

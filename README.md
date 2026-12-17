@@ -103,6 +103,8 @@ SQL
 | V6 | `V6__rebuild_task_result_as_json.sql` | 结果表改成三列统一形状：`task_id`（主键兼外键 `ON DELETE RESTRICT`）、`result`（JSON，结果体原文）、`completed_at`；旧的多列结构随旧形状一并丢弃 |
 | V7 | `V7__add_task_attempt_and_requeue.sql` | 新增 `attempt` 列（`pending` 为 0、领取加一、硬编码上限 3）；`status` 取值加 `exhausted`；`chk_task_attempt` 把状态与 `attempt` 绑死（`expired` 只允许 1..2、`exhausted` 只能是 3）；归属 CHECK 纳入 `exhausted`；队列索引收窄成 `(status, executor)`。历史 `task` / `task_result` 行在迁移里清空（回填 attempt 只能编造） |
 | V8 | `V8__add_source_task_id_and_nullable_agent_config.sql` | 新增可空 `source_task_id`（自引用外键 `ON DELETE RESTRICT`、`UNIQUE`、`chk_task_source_task` 卡死「判分执行器 ⇔ 有来源」）；`agent_config_id` 放开为可空（判分任务不读配置）。不清空任何已有行（既有行都是生成任务，`source_task_id` 自然为 `null`） |
+| V9 | `V9__create_dataset_and_instance.sql` | 新增 `dataset`（可读 slug 主键、`name` / `revision` 非空定长、`instance_count` 非负）与 `dataset_instance`（主键 `<dataset_id>:<instance_id>`、`dataset_id` 外键 `ON DELETE RESTRICT`、`data` JSON）两张表 |
+| V10 | `V10__add_task_dataset_instance.sql` | `task` 新增非空 `dataset_id` + `instance_id`（只建 `dataset_id` 外键 `ON DELETE RESTRICT`），并清空旧 `task_result` / `task` 行（旧行没有数据集关联、载荷也缺字段） |
 
 `task` 表含 `source_task_id`（可空、自引用外键）：判分任务指向来源生成任务，生成任务自身为空；`agent_config_id` 自 V8 起可为空（判分任务不读配置）。`task` 表含 `attempt` 列（整数，领取计数）与五个保留归属三列（`worker_id` / `claimed_at` / `lease_expires_at`）的状态（`claimed` / `expired` / `exhausted` / `succeeded` / `failed`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），全表只有三列 `task_id` / `result` / `completed_at`，所有执行器共用同一张表；不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status IN ('pending', 'expired')` 的行就是可领取队列（**不定序**），不引入独立队列表。
 
@@ -221,16 +223,18 @@ backend
 | GET | `/api/admin/agent-configs` | 分页列表，只出元数据；支持 `page` / `size` / `keyword` |
 | GET | `/api/admin/agent-configs/{id}` | 配置详情，含 `config` |
 | DELETE | `/api/admin/agent-configs/{id}` | 物理删除；被任务引用时返回 409 |
-| POST | `/api/admin/tasks` | 新增任务，返回 201 与任务管理视图（含 `payload`） |
+| POST | `/api/admin/tasks` | 按配置编号 + 数据集编号 + 实例编号新增生成任务（载荷取自数据集实例），返回 201 与任务管理视图 |
+| GET | `/api/admin/datasets` | 数据集列表（不分页，按 `id` 升序，`id` / `name` / `revision` / `instance_count`） |
+| GET | `/api/admin/datasets/{id}/instances` | 某数据集的实例分页（列表项只含 `id` / `dataset_id` / `instance_id`，不含 `data`），数据集不存在 404 |
 | GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
 | GET | `/api/admin/tasks/{task_id}` | 任务详情，含完整 `payload` |
 | GET | `/api/admin/tasks/{task_id}/result` | 任务结果视图（三字段 `task_id` / `result` / `completed_at`，`result` 原样回显）；任务不存在或尚未完成返回 404「任务结果不存在」 |
 
 任务接口的请求体与响应形状：
 
-- `POST /api/admin/tasks` 只认 `agent_config_id` 与 `payload`，其余字段（`executor`、`task_id`、`status`、`lease_seconds`）宽松忽略；`executor` 本轮固定 `swebench_generate`，`status` 固定 `pending`。
-- `payload` 按 `swebench_generate` 的八个字段严格校验（必填、类型、`instance_id` 格式、拒绝未知字段含 gold `patch`），不合规返回 400 包装体；引用的配置不存在返回 404 包装体。判分任务的载荷（八字段 + `model_patch`）由平台在建判分任务前用另一个校验器跑一遍。
-- 列表项只有 `task_id`、`agent_config_id`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
+- `POST /api/admin/tasks` 只认 `agent_config_id`、`dataset_id`、`instance_id`，其余字段（含旧的 `payload`）宽松忽略；`executor` 固定 `swebench_generate`，`status` 固定 `pending`。缺数据集或实例编号返回 400 包装体；数据集实例不存在返回 404「数据集实例不存在」；配置不存在返回 404。
+- 载荷由平台从 `dataset_instance.data` 解析（16 字段原始样本，剔除金标 `patch`），不接收调用方手写的载荷。生成载荷与判分载荷各由严格校验器把关（生成 16 字段；判分 16 字段 + `model_patch`，`model_patch` 是字符串、允许空串），不合规返回 400 包装体。
+- 列表项含 `task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
 - 管理端创建入口不产出判分任务：`executor` 仍固定 `swebench_generate`，`agent_config_id` 仍必填。
 
 配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」（判分任务的 `agent_config_id` 为空，不参与计数）；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
@@ -248,7 +252,7 @@ complete 的请求体顶层只有 `worker_id`、`attempt`、`status`、`result` 
 
 结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。校验接口带 `status` 入参（`ok` / `error`），因为「`ok` 才要求某字段」这类规则只能看着它判；校验器不改 `status`、不碰归属与终态。两个实现：`swebench_generate` 要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，且 `ok` 还要求 `result.model_patch` 是字符串（允许空串），`error` 不要求；`swebench_judge` 同样校验 `instance_id`，且 `ok` 还要求 `result.resolved` 是布尔值，`error` 只校验 `instance_id`。两个实现都放行未知字段。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务、且 `attempt` 等于当前、`worker_id` 一致的重复提交 200 短路，不跑校验器、不改库；上一次尝试的 worker 重发同一份结果一律 410。结果校验器只作用于 complete 入站，与任务创建侧的载荷校验是两条路。
 
-生成任务提交 `ok` 时，判分任务在同一个 complete 事务里创建（`task 行 + task_result 行 + 判分任务行` 要么全成要么全不成）：`executor = swebench_judge`、`pending`、`attempt = 0`、归属三列全空、`agent_config_id` 为空、`source_task_id` 指向该生成任务、载荷 = 生成载荷八字段原样 + `result.model_patch`。触发范围：`ok`（含空字符串补丁）建；`ok` 但 `model_patch` 缺失或不是字符串则 400 且整次提交回滚；`error`、租约过期、旧 `attempt`、重复提交（不新建也不覆盖，响应给出首次那个 `judge_task_id`）、判分任务自身完成都不建。判分任务是独立的一行任务，有自己的 `attempt`、租约、worker 归属与结果，走同一套 claim / heartbeat / complete；一个生成任务至多一个判分任务（`UNIQUE(source_task_id)`），数据库另有 CHECK 卡死「`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`」与自引用外键 `ON DELETE RESTRICT`。
+生成任务提交 `ok` 时，判分任务在同一个 complete 事务里创建（`task 行 + task_result 行 + 判分任务行` 要么全成要么全不成）：`executor = swebench_judge`、`pending`、`attempt = 0`、归属三列全空、`agent_config_id` 为空、`source_task_id` 指向该生成任务，并按任务的 `(dataset_id, instance_id)` 再读一次同一数据集实例解析 16 字段样本加上 `result.model_patch` 作为载荷；判分任务同样带上 `dataset_id` 与 `instance_id`。触发范围：`ok`（含空字符串补丁）建；`ok` 但 `model_patch` 缺失或不是字符串则 400 且整次提交回滚；`error`、租约过期、旧 `attempt`、重复提交（不新建也不覆盖，响应给出首次那个 `judge_task_id`）、判分任务自身完成都不建。判分任务是独立的一行任务，有自己的 `attempt`、租约、worker 归属与结果，走同一套 claim / heartbeat / complete；一个生成任务至多一个判分任务（`UNIQUE(source_task_id)`），数据库另有 CHECK 卡死「`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`」与自引用外键 `ON DELETE RESTRICT`。
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
 领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，六个键：`task_id`、`agent_config_id`、`executor`、`payload`、`attempt`、`lease_seconds`（`attempt` 是本次领取授予的编号，尝试上限不下发）。判分任务的信封与生成任务同形，但 `agent_config_id` 为 `null`（键仍出现）；`source_task_id` 不进信封。每个 `payload` 的形状按 `executor` 区分。
