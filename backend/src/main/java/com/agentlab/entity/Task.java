@@ -38,6 +38,12 @@ public class Task {
     /** 来源生成任务编号：判分任务指向它的来源，生成任务自身为空。 */
     private String sourceTaskId;
 
+    /** 所属数据集编号：生成与判分任务都指向自己的那条数据集实例。 */
+    private String datasetId;
+
+    /** 数据集内的实例编号：与 {@code datasetId} 一起定位 {@code dataset_instance} 的一行。 */
+    private String instanceId;
+
     private String executor;
 
     @TableField(typeHandler = JacksonTypeHandler.class)

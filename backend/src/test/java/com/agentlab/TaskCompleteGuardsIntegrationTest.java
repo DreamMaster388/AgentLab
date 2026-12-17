@@ -169,9 +169,10 @@ class TaskCompleteGuardsIntegrationTest {
     private String pendingTask(String instanceId) {
         String configId = newConfig();
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status) "
-                        + "values (?, ?, 'swebench_generate', ?, 'pending')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', ?, 'pending', 'test-ds', 'test-inst')",
                 taskId, configId, TestPayloads.generate(instanceId));
         return taskId;
     }
@@ -179,11 +180,12 @@ class TaskCompleteGuardsIntegrationTest {
     private String claimedTask(String workerId, String instanceId, int leaseOffsetSeconds) {
         String configId = newConfig();
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval ? second))",
+                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst')",
                 taskId, configId, TestPayloads.generate(instanceId), workerId, leaseOffsetSeconds);
         return taskId;
     }

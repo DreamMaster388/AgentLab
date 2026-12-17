@@ -21,9 +21,12 @@
 | POST | `/api/tasks/claim` | `capability.schema.json` | 200 + `task-envelope.schema.json`；无任务 204 |
 | POST | `/api/tasks/{task_id}/heartbeat` | `{worker_id, attempt}` | 200 + `{lease_seconds}` |
 | POST | `/api/tasks/{task_id}/complete` | `task-result.schema.json`（顶层 `{worker_id, attempt, status, result}`） | 200 + `{accepted, judge_task_id}`（`judge_task_id` 恒出现，无判分任务时为 `null`） |
-| GET | `/api/admin/tasks` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），列表项含 `source_task_id`、可空的 `agent_config_id` 与 `attempt` |
+| POST | `/api/admin/tasks` | `{agent_config_id, dataset_id, instance_id}` | 201 + 管理端包装体，`data` 为任务管理视图（含解析出的 `payload`）；缺字段 400、实例/配置不存在 404 |
+| GET | `/api/admin/tasks` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），列表项含 `source_task_id`、可空的 `agent_config_id`、`dataset_id`、`instance_id` 与 `attempt` |
 | GET | `/api/admin/tasks/{task_id}` | — | 200 + 管理端包装体，`data` 为任务详情（列表项字段加 `payload`）；不存在 404 |
 | GET | `/api/admin/tasks/{task_id}/result` | — | 200 + 管理端包装体，`data` 为结果视图三字段（`task_id` / `result` / `completed_at`）；任务不存在或未完成 404「任务结果不存在」 |
+| GET | `/api/admin/datasets` | — | 200 + 管理端包装体，`data` 为全部数据集的数组（不分页，按 `id` 升序，每项 `id` / `name` / `revision` / `instance_count`） |
+| GET | `/api/admin/datasets/{dataset_id}/instances` | — | 200 + 管理端包装体，`data` 为分页结果，列表项只含 `id` / `dataset_id` / `instance_id`（不带 `data`）；数据集不存在 404 |
 | GET | `/api/agent-configs/{agent_config_id}` | — | 200 + `agent-config.schema.json` |
 
 错误统一为 `{"detail": "<message>"}`：404 任务或配置不存在、409 任务不属于该 worker 或执行编号冲突、410 租约失效或这次执行已过期、400 请求体不合法或被结果校验器拒绝、500 该执行器没有结果校验器（平台缺陷）、503 平台暂不可用。
@@ -32,13 +35,13 @@
 
 - 字段命名统一 **snake_case**。
 - 任务端点**不使用**后端内部的 `{code, message, data}` 包装，成功响应 body 就是 schema 对象本身。worker 侧现有客户端按顶层对象解析，包装一层就会解析失败。
-- 一个任务 = 一个 SWE-bench 实例。`task_id` 是平台生成的 UUID，`instance_id` 只在 `payload` 里，两者不可互相推导。
+- 一个任务 = 一个 SWE-bench 实例。`task_id` 是平台生成的 UUID；`dataset_id` + `instance_id` 指向数据集实例表里的一行，载荷取自它的 `data`。payload 是写入时快照（16 字段原始样本，不含金标 `patch`），claim 不回查实例表，complete 仅在生成任务 `ok` 自动入队判分任务时按 `(dataset_id, instance_id)` 回查一次。
 - 信封自包含：worker 拿到信封即可执行，不需回查平台。`agent_config_id` 需要解析时走 `/api/agent-configs/{id}`；判分任务该字段为 `null`（不读配置），键仍出现。
 - `source_task_id` 是平台内部溯源字段，**不进信封**；它只出现在管理端任务视图与数据库里（判分任务指向来源生成任务，生成任务为空）。
 - `status` 只有一处来源，就在 complete 请求体顶层；`ok` 落任务终态 `succeeded`、`error` 落 `failed`。
 - `attempt` 是「这次执行是否仍是任务主人」的唯一凭据：claim 的信封下发它，heartbeat / complete 必须原样回传。任务每次被领取就把 `attempt` 加一，上限 3；请求 `attempt` 小于当前一律 410（旧执行，结果必须丢弃），大于当前一律 409「执行编号冲突」。
 - 执行器产出的字段全部收在 complete 请求体的 `result` 子对象里。平台不列举、不校验、不裁剪其中的键：协议层只要求 `result` 是 JSON 对象，具体字段由该任务执行器的「结果校验器」决定——`swebench_generate` 要求 `result.instance_id` 非空且等于任务载荷里的那个，`status = ok` 还要求 `result.model_patch` 是字符串（可为空串）；`swebench_judge` 同样校验 `instance_id`，`status = ok` 还要求 `result.resolved` 是布尔值。两个校验器都放行未知字段。结果落库时原样存入 `result` 列（数据库 JSON 类型，读回时键顺序与空白可能被规范化）。
-- 信封与内部 `task.source_task_id` 的关系：判分任务的载荷是生成载荷八字段原样加上 `model_patch`，`source_task_id` 指向它的来源生成任务；一个生成任务至多一个判分任务。
+- 信封与内部 `task.source_task_id` 的关系：判分任务的载荷是按任务的 `(dataset_id, instance_id)` 再读同一数据集实例解析的 16 字段原始样本加上 `model_patch`，`source_task_id` 指向它的来源生成任务；一个生成任务至多一个判分任务。
 - 时间不进协议，租约与等待时长一律用秒数。
 
 ## 与 worker 现有实现的差异
@@ -51,7 +54,7 @@
 
 ## 自动入队判分任务的触发范围
 
-生成任务 complete 时按下表决定，没有其它入口（管理端 `POST /api/admin/tasks` 仍只创建 `swebench_generate`）：
+生成任务 complete 时按下表决定，没有其它入口（管理端 `POST /api/admin/tasks` 只创建 `swebench_generate`，入参为配置编号 + 数据集编号 + 实例编号）：
 
 | 生成提交情况 | 行为 |
 | --- | --- |

@@ -5,9 +5,11 @@ import com.agentlab.common.LeaseLostException;
 import com.agentlab.common.NotFoundException;
 import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.dto.TaskResultView;
+import com.agentlab.entity.DatasetInstance;
 import com.agentlab.entity.Task;
 import com.agentlab.entity.TaskCompleteState;
 import com.agentlab.entity.TaskResult;
+import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
 import com.agentlab.validation.CompleteRequestValidator;
@@ -16,6 +18,7 @@ import com.agentlab.validation.SwebenchJudgePayloadValidator;
 import com.agentlab.validation.SwebenchJudgeResultValidator;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +60,8 @@ public class TaskCompleteService {
     private final TaskMapper taskMapper;
 
     private final TaskResultMapper taskResultMapper;
+
+    private final DatasetInstanceMapper datasetInstanceMapper;
 
     private final ResultValidatorRegistry resultValidatorRegistry;
 
@@ -194,9 +199,14 @@ public class TaskCompleteService {
      * （含空字符串补丁）才建。判分任务自身完成、{@code error} 提交都不建；调用点已在
      * 首位提交分支上，所以租约过期、旧 {@code attempt}、重复提交都到不了这里。
      *
+     * <p>判分载荷不是从生成任务快照复拷，而是按任务行的 {@code (dataset_id, instance_id)}
+     * 再读一次同一数据集实例、解析它的 {@code data}（16 字段）加上刚产出的 {@code model_patch}：
+     * 「生成与判分共用同一条实例样本」，两边都从 {@code dataset_instance.data} 解析。
+     *
      * <p>判分任务是独立的一条任务行：自己的 {@code task_id}、{@code source_task_id}、载荷
-     * （生成载荷八字段原样 + 结果体里的 {@code model_patch}）、{@code pending} 与 {@code attempt = 0}、
-     * 归属三列全空。{@code agent_config_id} 为空——判分不读配置。
+     * （数据集实例样本 + 结果体里的 {@code model_patch}）、{@code pending} 与 {@code attempt = 0}、
+     * 归属三列全空，并带上与生成任务相同的 {@code dataset_id} / {@code instance_id}。
+     * {@code agent_config_id} 为空——判分不读配置。
      */
     private String createJudgeTaskIfNeeded(String generateTaskId, TaskCompleteState state,
                                            CompleteRequestValidator.CompleteRequest request) {
@@ -205,7 +215,17 @@ public class TaskCompleteService {
             return null;
         }
 
-        Map<String, Object> judgePayload = new LinkedHashMap<>(parsePayload(state.getPayload()));
+        DatasetInstance instance = datasetInstanceMapper.selectOne(
+                new LambdaQueryWrapper<DatasetInstance>()
+                        .eq(DatasetInstance::getDatasetId, state.getDatasetId())
+                        .eq(DatasetInstance::getInstanceId, state.getInstanceId()));
+        if (instance == null || instance.getData() == null) {
+            // 任务行被外键保证指向存在的实例；走到这里说明数据被绕开约束改过，按平台缺陷回滚
+            throw new IllegalStateException(
+                    "任务 " + generateTaskId + " 引用的数据集实例不存在: "
+                            + state.getDatasetId() + ":" + state.getInstanceId());
+        }
+        Map<String, Object> judgePayload = new LinkedHashMap<>(instance.getData());
         judgePayload.put("model_patch", request.result().get("model_patch").textValue());
         // 判分载荷的入站边界与生成载荷对称：拼错了就在本事务里 400，整个提交回滚
         judgePayloadValidator.validate(judgePayload);
@@ -214,6 +234,8 @@ public class TaskCompleteService {
         judge.setTaskId(UUID.randomUUID().toString());
         judge.setAgentConfigId(null);
         judge.setSourceTaskId(generateTaskId);
+        judge.setDatasetId(state.getDatasetId());
+        judge.setInstanceId(state.getInstanceId());
         judge.setExecutor(SwebenchJudgeResultValidator.EXECUTOR);
         judge.setPayload(judgePayload);
         judge.setStatus(TaskService.STATUS_PENDING);

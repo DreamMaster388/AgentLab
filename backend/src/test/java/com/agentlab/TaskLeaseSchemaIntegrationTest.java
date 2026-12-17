@@ -91,9 +91,10 @@ class TaskLeaseSchemaIntegrationTest {
                 configId, "租约表结构-" + configId.substring(0, 8));
 
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst')",
                 taskId, configId);
         return taskId;
     }

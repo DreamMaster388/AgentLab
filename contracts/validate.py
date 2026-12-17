@@ -141,7 +141,11 @@ def main() -> int:
 
     for mutate, label in (
         (lambda d: d["payload"].update(patch="diff --git ..."), "payload 含 gold patch"),
-        (lambda d: d["payload"].pop("test_files"), "payload 缺 test_files"),
+        (lambda d: d["payload"].update(test_files=[]), "payload 含已删除的 test_files"),
+        (lambda d: d["payload"].pop("repo"), "payload 缺 repo"),
+        (lambda d: d["payload"].pop("version"), "payload 缺 version"),
+        (lambda d: d["payload"].pop("log_parser"), "payload 缺 log_parser"),
+        (lambda d: d["payload"].pop("eval_type"), "payload 缺 eval_type"),
         (lambda d: d.pop("lease_seconds"), "envelope 缺 lease_seconds"),
         (lambda d: d.pop("attempt"), "envelope 缺 attempt"),
         (lambda d: d.update(attempt=0), "envelope 的 attempt 为 0"),
@@ -152,10 +156,11 @@ def main() -> int:
         mutate(doc)
         ok &= _reject("task-envelope.schema.json", doc, label)
 
-    # 判分信封：agent_config_id 必填但可为 null，载荷九字段
+    # 判分信封：agent_config_id 必填但可为 null，载荷为 16 字段 + model_patch
     for mutate, label in (
         (lambda d: d["payload"].pop("model_patch"), "判分载荷缺 model_patch"),
         (lambda d: d["payload"].update(model_patch=7), "判分载荷 model_patch 不是字符串"),
+        (lambda d: d["payload"].update(test_files=[]), "判分载荷含已删除的 test_files"),
         (lambda d: d.pop("agent_config_id"), "判分信封缺 agent_config_id 键"),
         (lambda d: d["payload"].update(patch="diff --git ..."), "判分载荷含 gold patch"),
         (lambda d: d.update(source_task_id="8f3c2d1e-5a4b-4c7d-9e0f-1a2b3c4d5e6f"), "判分信封出现 source_task_id"),
@@ -168,6 +173,11 @@ def main() -> int:
                   {**json.loads(json.dumps(judge_envelope)), "payload": {
                       **judge_envelope["payload"], "model_patch": ""}},
                   "判分载荷 model_patch 允许空串")
+    ok &= _accept("task-envelope.schema.json",
+                  {**json.loads(json.dumps(envelope)), "payload": {
+                      **envelope["payload"], "test_patch": "", "hints_text": "", "difficulty": "",
+                      "FAIL_TO_PASS": [], "PASS_TO_PASS": []}},
+                  "生成载荷空串与空数组可接受")
 
     for mutate, label in (
         (lambda d: d.pop("judge_task_id"), "complete 响应缺 judge_task_id"),

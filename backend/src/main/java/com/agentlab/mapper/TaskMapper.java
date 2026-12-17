@@ -182,6 +182,8 @@ public interface TaskMapper extends BaseMapper<Task> {
                    worker_id,
                    attempt,
                    executor,
+                   dataset_id,
+                   instance_id,
                    payload,
                    (lease_expires_at IS NOT NULL AND lease_expires_at <= NOW(3)) AS lease_expired
               FROM task

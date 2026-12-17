@@ -214,9 +214,10 @@ class TaskAttemptHeartbeatIntegrationTest {
 
     private String pendingTask() {
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst')",
                 taskId, newConfig());
         return taskId;
     }
@@ -227,11 +228,12 @@ class TaskAttemptHeartbeatIntegrationTest {
 
     private String claimedTask(String workerId, int attempt, int leaseOffsetSeconds, String status) {
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', cast('{}' as json), ?, ?, ?, now(3), "
-                        + "date_add(now(3), interval ? second))",
+                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst')",
                 taskId, newConfig(), status, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }

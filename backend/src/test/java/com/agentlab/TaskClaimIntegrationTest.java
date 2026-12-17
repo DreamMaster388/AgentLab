@@ -241,9 +241,11 @@ class TaskClaimIntegrationTest {
     }
 
     private String createTask(String configId, Map<String, Object> payload) {
+        String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("agent_config_id", configId);
-        body.put("payload", payload);
+        body.put("dataset_id", datasetId);
+        body.put("instance_id", payload.get("instance_id"));
         ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));

@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,9 @@ class AgentConfigDeleteProtectionIntegrationTest {
 
     @Autowired
     private TestRestTemplate restTemplate;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     @DisplayName("被一个任务引用的配置删除返回 409，包装体 code=409 且文案含数量")
@@ -120,13 +124,23 @@ class AgentConfigDeleteProtectionIntegrationTest {
         payload.put("problem_statement", "删除保护测试用的问题描述");
         payload.put("eval_script", "#!/bin/bash\nset -uxo pipefail\n");
         payload.put("test_patch", "");
-        payload.put("test_files", List.of());
         payload.put("FAIL_TO_PASS", List.of("astropy/modeling/tests/test_separable.py::test_separable"));
         payload.put("PASS_TO_PASS", List.of("astropy/modeling/tests/test_separable.py::test_coord_matrix"));
+        payload.put("repo", "astropy/astropy");
+        payload.put("version", "4.3");
+        payload.put("log_parser", "parse_log_astropy");
+        payload.put("eval_type", "pass_and_fail");
+        payload.put("base_commit", "d16bfe05a744909de4b27f5875fe0d4ed41ce607");
+        payload.put("environment_setup_commit", "298ccb478e6bf092953bca67a3d29dc6c35f6752");
+        payload.put("created_at", "2022-03-03T15:14:54Z");
+        payload.put("difficulty", "15 min - 1 hour");
+        payload.put("hints_text", "");
 
+        String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("agent_config_id", configId);
-        body.put("payload", payload);
+        body.put("dataset_id", datasetId);
+        body.put("instance_id", instanceId);
         ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));

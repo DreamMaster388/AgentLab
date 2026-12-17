@@ -24,6 +24,12 @@ public class AdminTaskSummary {
     /** 来源生成任务编号；生成任务为 {@code null}。 */
     private String sourceTaskId;
 
+    /** 所属数据集编号。 */
+    private String datasetId;
+
+    /** 数据集内的实例编号。 */
+    private String instanceId;
+
     private String executor;
 
     private String status;
@@ -40,6 +46,8 @@ public class AdminTaskSummary {
                 .taskId(entity.getTaskId())
                 .agentConfigId(entity.getAgentConfigId())
                 .sourceTaskId(entity.getSourceTaskId())
+                .datasetId(entity.getDatasetId())
+                .instanceId(entity.getInstanceId())
                 .executor(entity.getExecutor())
                 .status(entity.getStatus())
                 .attempt(entity.getAttempt())

@@ -288,9 +288,10 @@ class TaskAttemptClaimIntegrationTest {
                 configId, "尝试领取-" + configId.substring(0, 8));
 
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status) "
-                        + "values (?, ?, 'swebench_generate', ?, 'pending')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
+                        + "values (?, ?, 'swebench_generate', ?, 'pending', 'test-ds', 'test-inst')",
                 taskId, configId,
                 "{\"instance_id\":\"attempt__" + tag + "-" + taskId.substring(0, 8) + "\"}");
         return taskId;

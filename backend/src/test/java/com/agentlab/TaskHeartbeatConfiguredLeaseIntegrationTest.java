@@ -71,11 +71,12 @@ class TaskHeartbeatConfiguredLeaseIntegrationTest {
                 configId, "租约配置-" + configId.substring(0, 8));
 
         String taskId = UUID.randomUUID().toString();
+        TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
                         + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second))",
+                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
                 taskId, configId, workerId);
         return taskId;
     }

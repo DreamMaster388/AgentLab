@@ -8,6 +8,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,6 +27,9 @@ class TaskListAndDetailIntegrationTest {
 
     @Autowired
     private TestRestTemplate restTemplate;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     @DisplayName("列表返回 page/size/total/items，缺省第 1 页每页 20 条")
@@ -80,7 +84,7 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> item = findItem(taskId);
 
         assertThat(item).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "executor", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "status", "attempt", "created_at", "updated_at");
         assertThat(item.get("attempt")).as("新建任务 attempt 为 0").isEqualTo(0);
         assertThat(item).doesNotContainKeys("payload", "agent_config_name", "lease_seconds");
     }
@@ -129,7 +133,7 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> detail = dataOfOk(get("/api/admin/tasks/" + taskId));
 
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(detail.get("payload")).isEqualTo(payload);
         assertThat(detail.get("status")).isEqualTo("pending");
         assertThat(detail.get("attempt")).isEqualTo(0);
@@ -186,9 +190,11 @@ class TaskListAndDetailIntegrationTest {
     }
 
     private String createTask(String configId, Map<String, Object> payload) {
+        String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("agent_config_id", configId);
-        body.put("payload", payload);
+        body.put("dataset_id", datasetId);
+        body.put("instance_id", payload.get("instance_id"));
         ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));
@@ -202,9 +208,17 @@ class TaskListAndDetailIntegrationTest {
         payload.put("problem_statement", "列表与详情测试用的问题描述");
         payload.put("eval_script", "#!/bin/bash\nset -uxo pipefail\n");
         payload.put("test_patch", "");
-        payload.put("test_files", List.of());
         payload.put("FAIL_TO_PASS", List.of("astropy/modeling/tests/test_separable.py::test_separable"));
         payload.put("PASS_TO_PASS", List.of("astropy/modeling/tests/test_separable.py::test_coord_matrix"));
+        payload.put("repo", "astropy/astropy");
+        payload.put("version", "4.3");
+        payload.put("log_parser", "parse_log_astropy");
+        payload.put("eval_type", "pass_and_fail");
+        payload.put("base_commit", "d16bfe05a744909de4b27f5875fe0d4ed41ce607");
+        payload.put("environment_setup_commit", "298ccb478e6bf092953bca67a3d29dc6c35f6752");
+        payload.put("created_at", "2022-03-03T15:14:54Z");
+        payload.put("difficulty", "15 min - 1 hour");
+        payload.put("hints_text", "");
         return payload;
     }
 
