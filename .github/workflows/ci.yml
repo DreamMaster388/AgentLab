@@ -152,29 +152,39 @@ jobs:
           ON DUPLICATE KEY UPDATE data = VALUES(data);
           SQL
 
-          echo '--- POST /api/admin/tasks (建任务) ---'
-          cat > /tmp/task.json <<JSON
-          {"agent_config_id":"$id","dataset_id":"smoke-ds","instance_id":"astropy__astropy-12907"}
+          echo '--- POST /api/admin/experiments (建实验即展开任务) ---'
+          cat > /tmp/experiment.json <<JSON
+          {"name":"ci-smoke","description":"ci smoke","agent_config_id":"$id","dataset_id":"smoke-ds","instance_count":1,"repetitions":1}
           JSON
-          curl -fsS -X POST "$base/api/admin/tasks" \
+          curl -fsS -X POST "$base/api/admin/experiments" \
             -H 'Content-Type: application/json' \
-            --data-binary @/tmp/task.json | tee /tmp/task-created.json
+            --data-binary @/tmp/experiment.json | tee /tmp/experiment-created.json
           echo
-          grep -q '"code":0' /tmp/task-created.json
-          grep -q '"status":"pending"' /tmp/task-created.json
-          grep -q '"executor":"swebench_generate"' /tmp/task-created.json
-          task_id="$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p' /tmp/task-created.json)"
-          test -n "$task_id"
-          echo "created task: $task_id"
+          grep -q '"code":0' /tmp/experiment-created.json
+          grep -q '"status":"running"' /tmp/experiment-created.json
+          grep -q '"instance_count":1' /tmp/experiment-created.json
+          experiment_id="$(sed -n 's/.*"experiment_id":"\([^"]*\)".*/\1/p' /tmp/experiment-created.json)"
+          test -n "$experiment_id"
+          echo "created experiment: $experiment_id"
 
-          echo '--- GET /api/admin/tasks (列表可见，不含 payload) ---'
+          echo '--- GET /api/admin/experiments (列表可见) ---'
+          curl -fsS "$base/api/admin/experiments?size=100" | tee /tmp/experiment-list.json
+          echo
+          grep -q "\"experiment_id\":\"$experiment_id\"" /tmp/experiment-list.json
+
+          echo '--- GET /api/admin/tasks (实验展开出的任务可见，不含 payload) ---'
           curl -fsS "$base/api/admin/tasks?size=100" | tee /tmp/task-list.json
           echo
-          grep -q "\"task_id\":\"$task_id\"" /tmp/task-list.json
+          grep -q "\"experiment_id\":\"$experiment_id\"" /tmp/task-list.json
+          grep -q '"status":"pending"' /tmp/task-list.json
+          grep -q '"executor":"swebench_generate"' /tmp/task-list.json
           if grep -q '"payload"' /tmp/task-list.json; then
             echo "任务列表不应含 payload" >&2
             exit 1
           fi
+          task_id="$(grep -o '"task_id":"[^"]*"' /tmp/task-list.json | head -1 | sed 's/^.*"task_id":"//;s/"$//')"
+          test -n "$task_id"
+          echo "expanded task: $task_id"
 
           echo '--- GET /api/admin/tasks/{task_id} (详情可取) ---'
           curl -fsS "$base/api/admin/tasks/$task_id" | tee /tmp/task-detail.json
@@ -233,7 +243,8 @@ jobs:
           echo "status: $status"
           test "$status" = "409"
           grep -q '"code":409' /tmp/delete-conflict.json
-          grep -q '已被 1 个任务引用' /tmp/delete-conflict.json
+          # 引用数 = 1 条任务 + 展开它的那条实验
+          grep -q '已被 2 个任务引用' /tmp/delete-conflict.json
 
           echo '--- 另建无任务配置并删除成功 ---'
           curl -fsS -X POST "$base/api/admin/agent-configs" \

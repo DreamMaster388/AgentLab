@@ -4,24 +4,21 @@ import com.agentlab.common.ApiResult;
 import com.agentlab.common.NotFoundException;
 import com.agentlab.dto.AdminTaskSummary;
 import com.agentlab.dto.AdminTaskView;
-import com.agentlab.dto.CreateTaskRequest;
 import com.agentlab.dto.PageResult;
 import com.agentlab.dto.TaskResultView;
 import com.agentlab.service.TaskCompleteService;
 import com.agentlab.service.TaskService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 面向管理端的任务接口。响应一律包 {@link ApiResult}。
+ *
+ * <p>没有创建入口：任务只能由创建实验展开（{@code POST /api/admin/experiments}）。
  */
 @RestController
 @RequestMapping("/api/admin/tasks")
@@ -31,12 +28,6 @@ public class AdminTaskController {
     private final TaskService taskService;
 
     private final TaskCompleteService taskCompleteService;
-
-    @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    public ApiResult<AdminTaskView> create(@RequestBody CreateTaskRequest request) {
-        return ApiResult.ok(taskService.create(request));
-    }
 
     @GetMapping
     public ApiResult<PageResult<AdminTaskSummary>> list(

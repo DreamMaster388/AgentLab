@@ -105,6 +105,7 @@ SQL
 | V8 | `V8__add_source_task_id_and_nullable_agent_config.sql` | 新增可空 `source_task_id`（自引用外键 `ON DELETE RESTRICT`、`UNIQUE`、`chk_task_source_task` 卡死「判分执行器 ⇔ 有来源」）；`agent_config_id` 放开为可空（判分任务不读配置）。不清空任何已有行（既有行都是生成任务，`source_task_id` 自然为 `null`） |
 | V9 | `V9__create_dataset_and_instance.sql` | 新增 `dataset`（可读 slug 主键、`name` / `revision` 非空定长、`instance_count` 非负）与 `dataset_instance`（主键 `<dataset_id>:<instance_id>`、`dataset_id` 外键 `ON DELETE RESTRICT`、`data` JSON）两张表 |
 | V10 | `V10__add_task_dataset_instance.sql` | `task` 新增非空 `dataset_id` + `instance_id`（只建 `dataset_id` 外键 `ON DELETE RESTRICT`），并清空旧 `task_result` / `task` 行（旧行没有数据集关联、载荷也缺字段） |
+| V11 | `V11__create_experiment_and_task_columns.sql` | 新增 `experiment` 表（实验名 / 配置 / 数据集 / 前 N 条 / 重复轮数 / 状态 `running`\|`completed` / 完成时间；配置与数据集外键 `ON DELETE RESTRICT`）；`task` 新增非空 `experiment_id`（外键 `ON DELETE RESTRICT` + 索引）与 `repetition`；旧 `task_result` / `task` 行在迁移里清空（旧行没有实验归属） |
 
 `task` 表含 `source_task_id`（可空、自引用外键）：判分任务指向来源生成任务，生成任务自身为空；`agent_config_id` 自 V8 起可为空（判分任务不读配置）。`task` 表含 `attempt` 列（整数，领取计数）与五个保留归属三列（`worker_id` / `claimed_at` / `lease_expires_at`）的状态（`claimed` / `expired` / `exhausted` / `succeeded` / `failed`），但不含 `lease_seconds` 与结果字段。`lease_seconds` 始终取当下的配置值，**续租之后 `lease_expires_at - claimed_at` 不再等于 `lease_seconds`**，别用两列之差反推租约参数。执行结果存于独立的 `task_result` 表（一任务至多一行，主键 `task_id` 兼外键），全表只有三列 `task_id` / `result` / `completed_at`，所有执行器共用同一张表；不存 `status`（看 `task.status`）也不存 `worker_id`（看 `task.worker_id`）。`status IN ('pending', 'expired')` 的行就是可领取队列（**不定序**），不引入独立队列表。
 
@@ -152,7 +153,13 @@ backend/src/test/java/com/agentlab
 ├── AgentConfigDeleteProtectionIntegrationTest.java
 ├── WorkerAgentConfigViewIntegrationTest.java
 ├── TaskSchemaIntegrationTest.java            # task 表结构、外键、索引、CHECK
-├── TaskCreateIntegrationTest.java            # 任务创建、载荷严格校验、配置不存在
+├── TaskCreateIntegrationTest.java            # 旧建任务入口已下线；任务视图带实验与轮次
+├── ExperimentSchemaIntegrationTest.java      # experiment 表结构、CHECK、任务两列外键
+├── ExperimentCreateIntegrationTest.java      # 创建实验即展开 N×R 条任务、校验与错误码
+├── ExperimentListIntegrationTest.java        # 实验分页列表、倒序、分页夹紧
+├── ExperimentJudgeInheritanceIntegrationTest.java # 判分任务继承实验与轮次
+├── ExperimentCompletionSweeperIntegrationTest.java # 实验完成态扫描器
+├── ExperimentConfigDeleteProtectionIntegrationTest.java # 配置删除保护计入实验引用
 ├── TaskListAndDetailIntegrationTest.java     # 任务列表分页与详情
 ├── TaskClaimSchemaIntegrationTest.java       # 领取归属三列与 CHECK 约束
 ├── TaskClaimIntegrationTest.java             # 领取命中 / 204 / 400 / 租约落库
@@ -223,7 +230,8 @@ backend
 | GET | `/api/admin/agent-configs` | 分页列表，只出元数据；支持 `page` / `size` / `keyword` |
 | GET | `/api/admin/agent-configs/{id}` | 配置详情，含 `config` |
 | DELETE | `/api/admin/agent-configs/{id}` | 物理删除；被任务引用时返回 409 |
-| POST | `/api/admin/tasks` | 按配置编号 + 数据集编号 + 实例编号新增生成任务（载荷取自数据集实例），返回 201 与任务管理视图 |
+| POST | `/api/admin/experiments` | 创建实验（配置 + 数据集 + 前 N 条实例 + 重复 R 轮），同一事务内展开 N×R 条生成任务，返回 201 与实验管理视图 |
+| GET | `/api/admin/experiments` | 实验分页列表，按 `created_at` 倒序；支持 `page` / `size` |
 | GET | `/api/admin/datasets` | 数据集列表（不分页，按 `id` 升序，`id` / `name` / `revision` / `instance_count`） |
 | GET | `/api/admin/datasets/{id}/instances` | 某数据集的实例分页（列表项只含 `id` / `dataset_id` / `instance_id`，不含 `data`），数据集不存在 404 |
 | GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
@@ -232,12 +240,13 @@ backend
 
 任务接口的请求体与响应形状：
 
-- `POST /api/admin/tasks` 只认 `agent_config_id`、`dataset_id`、`instance_id`，其余字段（含旧的 `payload`）宽松忽略；`executor` 固定 `swebench_generate`，`status` 固定 `pending`。缺数据集或实例编号返回 400 包装体；数据集实例不存在返回 404「数据集实例不存在」；配置不存在返回 404。
+- 任务只能由实验展开：`POST /api/admin/tasks` 已下线，没有单独建任务的入口。`POST /api/admin/experiments` 只认 `name`、`description`、`agent_config_id`、`dataset_id`、`instance_count`、`repetitions` 六个字段，其余不受理并宽松忽略；`name` / `agent_config_id` / `dataset_id` 缺失或空白、`instance_count < 1`、`repetitions < 1` 返回 400 包装体；配置不存在返回 404「agent 配置不存在」，数据集不存在返回 404「数据集不存在」；`instance_count` 超过 `dataset_instance` 实际条数返回 400（不看 `dataset.instance_count`）。没有草稿态、也没有单独的发布接口，创建即 `running` 并一次性展开 N×R 条 `swebench_generate` 任务。
 - 载荷由平台从 `dataset_instance.data` 解析（16 字段原始样本，剔除金标 `patch`），不接收调用方手写的载荷。生成载荷与判分载荷各由严格校验器把关（生成 16 字段；判分 16 字段 + `model_patch`，`model_patch` 是字符串、允许空串），不合规返回 400 包装体。
-- 列表项含 `task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
-- 管理端创建入口不产出判分任务：`executor` 仍固定 `swebench_generate`，`agent_config_id` 仍必填。
+- 列表项含 `task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
+- 实验展开只产出生成任务：`executor` 固定 `swebench_generate`、`status` 固定 `pending`、`attempt` 为 0，`agent_config_id` 必填；判分任务不预建，生成任务 `ok` 时自动入队并继承同一对 `experiment_id` / `repetition`。
+- `repetition` 是「同一实例的第几轮独立任务」（创建时定下、永不改写），与 `attempt`（同一条任务被领取几次的重试计数）是两列两回事；两个字段都不进 worker 协议，任务信封字段集不变。
 
-配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」（判分任务的 `agent_config_id` 为空，不参与计数）；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
+配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），或 `experiment` 表有引用它的实验，删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」，其中 N 是任务引用行数与实验引用行数之和（判分任务的 `agent_config_id` 为空，不参与计数）；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
 
 
 worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": "..."}`）：

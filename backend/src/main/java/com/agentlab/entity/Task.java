@@ -44,6 +44,17 @@ public class Task {
     /** 数据集内的实例编号：与 {@code datasetId} 一起定位 {@code dataset_instance} 的一行。 */
     private String instanceId;
 
+    /** 所属实验编号：任务只能由实验展开产生，因此恒非空；判分任务继承来源生成任务的值。 */
+    private String experimentId;
+
+    /**
+     * 重复轮次：同一实验、同一实例的第几条独立任务，从 1 开始。
+     *
+     * <p>与 {@code attempt} 是两件事：本列创建时定下、永不改写；{@code attempt} 是同一任务的
+     * 领取计数，由 claim 递增。判分任务继承来源生成任务的轮次。
+     */
+    private Integer repetition;
+
     private String executor;
 
     @TableField(typeHandler = JacksonTypeHandler.class)

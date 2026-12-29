@@ -207,9 +207,9 @@ class TaskClaimConcurrencyIntegrationTest {
             String taskId = UUID.randomUUID().toString();
             TestDatasets.ensure(jdbcTemplate);
             jdbcTemplate.update(
-                    "insert into task (task_id, agent_config_id, executor, payload, status, created_at, updated_at, dataset_id, instance_id) "
+                    "insert into task (task_id, agent_config_id, executor, payload, status, created_at, updated_at, dataset_id, instance_id, experiment_id, repetition) "
                             + "values (?, ?, 'swebench_generate', ?, 'pending', "
-                            + "date_add(now(3), interval ? microsecond), date_add(now(3), interval ? microsecond), 'test-ds', 'test-inst')",
+                            + "date_add(now(3), interval ? microsecond), date_add(now(3), interval ? microsecond), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                     taskId, configId,
                     "{\"instance_id\":\"concurrent__case-" + i + "-" + taskId.substring(0, 8) + "\"}",
                     i, i);

@@ -32,7 +32,7 @@ class AgentConfigDeleteProtectionIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("被一个任务引用的配置删除返回 409，包装体 code=409 且文案含数量")
+    @DisplayName("被引用的配置删除返回 409，包装体 code=409 且文案含数量（任务与实验引用一并计）")
     void deleteReferencedConfigReturns409() {
         String configId = createConfig("被引用");
         createTask(configId, "astropy__astropy-12907");
@@ -41,13 +41,14 @@ class AgentConfigDeleteProtectionIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.getBody()).containsEntry("code", 409);
+        // 一条任务 + 展开它的那条实验 = 2
         assertThat(String.valueOf(response.getBody().get("message")))
-                .isEqualTo("agent 配置已被 1 个任务引用，禁止删除");
+                .isEqualTo("agent 配置已被 2 个任务引用，禁止删除");
         assertThat(response.getBody().get("data")).isNull();
     }
 
     @Test
-    @DisplayName("引用数准确：同一配置两条任务时 N 为 2")
+    @DisplayName("引用数准确：两条任务（含各自的实验）时 N 为 4")
     void referenceCountIsAccurate() {
         String configId = createConfig("两条引用");
         createTask(configId, "astropy__astropy-12907");
@@ -57,7 +58,7 @@ class AgentConfigDeleteProtectionIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(String.valueOf(response.getBody().get("message")))
-                .isEqualTo("agent 配置已被 2 个任务引用，禁止删除");
+                .isEqualTo("agent 配置已被 4 个任务引用，禁止删除");
     }
 
     @Test
@@ -137,13 +138,7 @@ class AgentConfigDeleteProtectionIntegrationTest {
         payload.put("hints_text", "");
 
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("agent_config_id", configId);
-        body.put("dataset_id", datasetId);
-        body.put("instance_id", instanceId);
-        ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));
+        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     private ResponseEntity<Map> getAdmin(String configId) {

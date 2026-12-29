@@ -152,8 +152,8 @@ class TaskCompleteResultValidatorIntegrationTest {
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
-                        + "values (?, ?, ?, ?, 'claimed', 1, ?, now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
+                        + "values (?, ?, ?, ?, 'claimed', 1, ?, now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId, executor, TestPayloads.generate(instanceId), workerId);
         return taskId;
     }

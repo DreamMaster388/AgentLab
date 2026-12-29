@@ -31,6 +31,8 @@ public class AgentConfigService {
 
     private final TaskService taskService;
 
+    private final ExperimentService experimentService;
+
     @Transactional
     public AdminAgentConfigView create(CreateAgentConfigRequest request) {
         AgentConfig entity = new AgentConfig();
@@ -100,14 +102,14 @@ public class AgentConfigService {
      *
      * <p>返回受影响行数而不是「先查再删」，避免两步之间的竞态。
      *
-     * <p>删除前先统计引用该配置的任务数：存在引用即抛 {@link ConflictException}（409，
-     * 文案带数量）。并发撞车时（统计时还没有任务、删除瞬间新任务插入）由
-     * {@code ON DELETE RESTRICT} 外键拒绝删除，这里捕获该异常并同样翻译成 409。
+     * <p>删除前先统计引用该配置的任务数与实验数：存在引用即抛 {@link ConflictException}
+     * （409，文案带合并后的数量）。并发撞车时（统计时还没有引用、删除瞬间新实验或新任务
+     * 插入）由 {@code ON DELETE RESTRICT} 外键拒绝删除，这里捕获该异常并同样翻译成 409。
      * 因此本方法刻意<b>不</b>包在单个事务里：两次调用各走自己的事务，
      * 让外键在数据库侧兜底，而不是在应用侧假装原子。
      */
     public boolean delete(String agentConfigId) {
-        long referencing = taskService.countByAgentConfigId(agentConfigId);
+        long referencing = countReferences(agentConfigId);
         if (referencing > 0) {
             throw referencedByTasks(referencing);
         }
@@ -115,9 +117,15 @@ public class AgentConfigService {
         try {
             return agentConfigMapper.deleteById(agentConfigId) > 0;
         } catch (DataIntegrityViolationException ex) {
-            // 撞车：统计之后、删除之前有新任务插进来，外键兜底拒绝
-            throw referencedByTasks(taskService.countByAgentConfigId(agentConfigId));
+            // 撞车：统计之后、删除之前有新引用插进来，外键兜底拒绝
+            throw referencedByTasks(countReferences(agentConfigId));
         }
+    }
+
+    /** 引用数 = 任务引用 + 实验引用；两类一起算，文案沿用「被 N 个任务引用」。 */
+    private long countReferences(String agentConfigId) {
+        return taskService.countByAgentConfigId(agentConfigId)
+                + experimentService.countByAgentConfigId(agentConfigId);
     }
 
     private static ConflictException referencedByTasks(long count) {

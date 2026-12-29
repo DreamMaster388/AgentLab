@@ -240,15 +240,10 @@ class TaskClaimIntegrationTest {
         return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("agent_config_id"));
     }
 
+    /** 任务只能由实验展开产生：为该样本建数据集实例，再展成 N=1、R=1 的实验。 */
     private String createTask(String configId, Map<String, Object> payload) {
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("agent_config_id", configId);
-        body.put("dataset_id", datasetId);
-        body.put("instance_id", payload.get("instance_id"));
-        ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));
+        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     /** 从契约示例文件里取出 {@code payload} 一份新拷贝，实例编号加上唯一后缀避免跨用例干扰。 */

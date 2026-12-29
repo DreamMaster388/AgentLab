@@ -4,7 +4,9 @@
 
 ## 任务（task）
 
-平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，`dataset_id` + `instance_id` 指向 `dataset_instance` 的一行（载荷里的 `instance_id` 与任务列一致）。生成任务与判分任务是两条独立的 Task 行，各自持有自己的租约、`attempt`、worker 归属与执行结果。
+平台持久化的一条单实例工作项，对应 `task` 表的一行：`task_id`（平台生成的 UUID）、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`。一个任务对应一个 SWE-bench 实例，`dataset_id` + `instance_id` 指向 `dataset_instance` 的一行（载荷里的 `instance_id` 与任务列一致）。生成任务与判分任务是两条独立的 Task 行，各自持有自己的租约、`attempt`、worker 归属与执行结果。
+
+任务**只能由实验展开产生**（没有独立任务，管理端已取消 `POST /api/admin/tasks`）：每条任务行都属于某个实验，带该实验的 `experiment_id` 与它所在的重复轮次 `repetition`（判分任务继承来源生成任务的那一对值）。`experiment_id` 与 `repetition` 两列均 NOT NULL——这与最初需求给的「允许为空 / 独立任务允许为空」相反，是取消独立创建后的结果。
 
 `task_id` 与 `instance_id` 不可互相推导：前者是平台侧的任务编号，后者是数据集里的实例编号。
 
@@ -14,7 +16,7 @@
 
 ## 任务记录（task record）
 
-与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的十一个固有字段（`task_id`、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。
+与「任务」同义的强调说法，指 `task` 表里的一行，而不是 claim 时下发的任务信封。字段集是任务的十三个固有字段（`task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`executor`、`payload`、`status`、`attempt`、`created_at`、`updated_at`），加上领取后写入的三个归属字段（`worker_id`、`claimed_at`、`lease_expires_at`）；不含 `lease_seconds`——那是领取时的租约参数，不是任务固有属性。`attempt` 是固有字段而非归属字段：它由领取计数而来，并且被数据库 CHECK 与状态绑死。`experiment_id` 与 `repetition` 也是固有字段：创建时就定下，永不改写。
 
 避免使用：任务实体、任务行。
 
@@ -92,7 +94,7 @@ worker 上报给平台的能力声明，结构由 `schemas/capability.schema.jso
 
 worker 内按任务类型分派的执行单元，取值为 `swebench_generate` 或 `swebench_judge`。一个 worker 进程可同时启用多个执行器，并在 claim 时上报；平台只分配 `executor` 落在该 worker `executors` 里的任务。
 
-管理端只能创建 `swebench_generate`（`POST /api/admin/tasks` 的 `executor` 固定）；`swebench_judge` 任务**只由平台自动创建**——生成任务提交 `status = ok` 时在同一个 complete 事务里入队，没有任何主动创建判分任务的入口。两类任务 claim 时都按 `executors` 匹配。
+管理端只能通过创建实验展开 `swebench_generate`（`POST /api/admin/tasks` 已下线，没有独立建任务的入口）；`swebench_judge` 任务**只由平台自动创建**——生成任务提交 `status = ok` 时在同一个 complete 事务里入队，没有任何主动创建判分任务的入口。两类任务 claim 时都按 `executors` 匹配。
 
 `task.executor` 也是结果入站分派的键：平台按它挑选「结果校验器」子类，一类执行器对应一个子类与一份结果形状（见「结果校验器」）。任务载荷的形状同样按执行器区分，`executor` 是唯一的类型标识，没有独立的 `task_type` 列或字段。
 
@@ -100,7 +102,7 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 判分任务（judge task）
 
-`executor = swebench_judge` 的 `task` 行，来源是某个生成任务的 `status = ok` 提交。它**只由平台自动创建**，没有任何主动创建入口（管理端 `POST /api/admin/tasks` 仍固定 `swebench_generate`）。判分任务是独立的一条任务行：自己的 `task_id`、`source_task_id`、`payload`（17 字段）、`status`、`attempt`、租约、worker 归属与 `task_result` 行，与来源生成任务互不共享，走同一套 claim / heartbeat / complete 机制；`dataset_id` 与 `instance_id` 和来源生成任务相同。
+`executor = swebench_judge` 的 `task` 行，来源是某个生成任务的 `status = ok` 提交。它**只由平台自动创建**，没有任何主动创建入口（管理端只能创建实验、展开出来的都是 `swebench_generate`）。判分任务是独立的一条任务行：自己的 `task_id`、`source_task_id`、`payload`（17 字段）、`status`、`attempt`、租约、worker 归属与 `task_result` 行，与来源生成任务互不共享，走同一套 claim / heartbeat / complete 机制；`dataset_id` 与 `instance_id` 和来源生成任务相同。
 
 `task.agent_config_id` 在判分任务上为 `null`（判分不读配置）；`task.source_task_id` 指向来源生成任务（自引用外键 `ON DELETE RESTRICT`），生成任务自身该列为 `null`。数据库约束把这条不变量卡死：`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`，且 `UNIQUE(source_task_id)` 保证一个生成任务至多一个判分任务。
 
@@ -206,7 +208,7 @@ worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求�
 
 ## 配置删除保护（config delete protection）
 
-只要 `task` 表存在引用该 `agent_config_id` 的行（无论任务状态），管理端删除配置就返回 409，错误体为 `ApiResult`，文案为「agent 配置已被 N 个任务引用，禁止删除」。数据库用 `ON DELETE RESTRICT` 外键兜底，避免并发创建任务时漏检。判分任务的 `agent_config_id` 为 `null`，因此不参与这条计数，也不会被计数报告出来。
+只要 `task` 表或 `experiment` 表存在引用该 `agent_config_id` 的行（无论任务状态、无论实验是否完成），管理端删除配置就返回 409，错误体为 `ApiResult`，文案沿用「agent 配置已被 N 个任务引用，禁止删除」（计数为两类引用之和）。数据库用 `ON DELETE RESTRICT` 外键兜底，避免并发创建实验 / 任务时漏检。判分任务的 `agent_config_id` 为 `null`，不参与任务侧计数；但判分任务仍带 `experiment_id`，实验那一行已把引用计上。
 
 避免使用：引用检查、级联删除。
 
@@ -220,7 +222,7 @@ agent 配置面向人和管理端前端的输出形状：`agent_config_id`、`na
 
 ## 任务管理视图（task admin view）
 
-任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`dataset_id`、`instance_id`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。判分任务的 `agent_config_id` 为 `null`，`source_task_id` 指向来源生成任务的编号；生成任务的 `source_task_id` 为 `null`。列表不分执行器过滤，生成与判分任务一同返回。不含 `agent_config_name`，也不含 `lease_seconds`。
+任务面向管理端的输出形状，挂在 `/api/admin/tasks` 下，响应包 `ApiResult`。列表项只有 `task_id`、`agent_config_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`source_task_id`、`executor`、`status`、`attempt`、`created_at`、`updated_at`；详情再加 `payload`。`status` 取值含 `exhausted`。判分任务的 `agent_config_id` 为 `null`，`source_task_id` 指向来源生成任务的编号；生成任务的 `source_task_id` 为 `null`。本轮起列表项与详情都带 `experiment_id` 与 `repetition`（判分任务两者继承来源生成任务），但不加按 `experiment_id` 的列表过滤参数。列表不分执行器过滤，生成与判分任务一同返回。不含 `agent_config_name`，也不含 `lease_seconds`。
 
 避免使用：任务详情（列表也叫详情时）、任务视图（会与任务信封混淆）。
 
@@ -264,9 +266,59 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 避免使用：数据集样本表（与「样本」下发的载荷混淆）、实例表、测试用例。
 
+## 实验（experiment）
+
+`experiment` 表的一行，是「用同一份配置、在同一个数据集上、取前 N 条实例、每条重复 R 轮」这一整组任务的分组单位：`experiment_id`（平台生成的 UUID，主键）、`name`（实验名称，必填、允许重名）、`description`（可空）、`agent_config_id`（引用的配置，外键 RESTRICT，纳入配置删除保护）、`dataset_id`（引用的数据集，外键 RESTRICT）、`instance_count`（N，取前 N 条）、`repetitions`（R，每条实例的重复轮数）、`status`（`running` / `completed`）、`created_at`、`completed_at`（完成为空）。
+
+实验**没有草稿态、没有单独的「发布」动作**：`POST /api/admin/experiments` 创建即在同一个事务里展开全部任务，创建即 `running`（没有 `pending`）。`started_at` 字段已从需求里删除，因为创建即启动、`started_at` 恒等于 `created_at`。
+
+**展开规则**：取该数据集 `instance_id` 升序的前 N 条实例（字典序，与数据集实例分页一致，不随机），每条实例生成 R 条生成任务（`repetition` 1..R），共 N×R 条，全部 `pending`、`attempt = 0`、`executor = swebench_generate`，载荷由该实例的 `data` 解析而来。判分任务**不预建**，仍由生成任务提交 `ok` 时自动入队，并继承生成任务的 `experiment_id` 与 `repetition`。
+
+**完成态**：`ExperimentCompletionSweeper`（`@Scheduled`，周期 5s 写死，异常只记日志）用一条条件 UPDATE，把「该实验下所有任务都已终态（`succeeded` / `failed` / `exhausted`）」的 `running` 实验翻成 `completed` 并落 `completed_at`。生成任务全失败也算完成，不要求存在成功任务。
+
+**管理端接口**：本轮只有 `POST /api/admin/experiments`（创建即展开，201 返回实验字段）与 `GET /api/admin/experiments`（分页，`page` / `size` 夹紧规则同任务列表，按 `created_at` 倒序）。**不做实验详情**，也不做实验的删除 / 取消 / 重跑；要看某个实验的任务，用任务列表（不带 `experiment_id` 过滤参数，本轮也不加）。而 `POST /api/admin/tasks`（独立创建单个任务）**已删除**——任务只能由实验展开产生。
+
+**错误码约定**：`agent_config_id` 为空 / `dataset_id` 为空 / `name` 为空 / `instance_count < 1` / `repetitions < 1` → 400；配置不存在 → 404「agent 配置不存在」；数据集不存在 → 404「数据集不存在」；`instance_count` 超过该数据集在 `dataset_instance` 里的**实际行数** → 400（校验基准是实际行数，不是 `dataset.instance_count`）。
+
+避免使用：批次（会与任务批次混淆）、实验轮次（`repetition` 是每实例的重复轮次，不是实验分组）、job。
+
+## 重复轮次（repetition）
+
+`task.repetition` 列，整数，从 1 开始，上界是该实验的 `repetitions`（R）。它表示「同一实验、同一实例的第几轮独立执行」：R 条同实例任务彼此是**独立创建**的任务，各自有自己的 `task_id`、`attempt` 计数与终态，互不重领。
+
+判分任务继承来源生成任务的 `repetition`（同一个值），因为判分是那一轮生成的一部分。
+
+**`repetition` 与 `attempt` 是两件事，不要混**：`repetition` 是「建了几条互相独立的任务」（实验展开时定下、永不改写），`attempt` 是「同一条任务被领取了几次」（重试计数，由 claim 递增）。`task.experiment_id` 与 `task.repetition` 两列均 NOT NULL（任务只能由实验展开）。
+
+不加唯一约束（如 `UNIQUE(experiment_id, instance_id, repetition)`）：发布只在创建时跑一次，重复展开在应用层已不存在；`experiment_id` + `repetition` 也不进 worker 通信协议与任务信封。
+
+避免使用：重试轮次（与 `attempt` 的重试混淆）、试验次数、run（口头说法）。
+
 ## 本轮范围（this round）
 
-本轮交付 **引入数据集表与数据集实例表，并修复判分载荷缺字段**。
+本轮交付 **引入实验层级：实验表 + 任务归属实验与重复轮次**。
+
+**新表 `experiment`**：`experiment_id`（CHAR(36) 主键，UUID）、`name`（VARCHAR(128) 非空，允许重名）、`description`（TEXT 可空）、`agent_config_id`（CHAR(36)，外键 `ON DELETE RESTRICT`，纳入配置删除保护）、`dataset_id`（VARCHAR(64)，外键 `ON DELETE RESTRICT`）、`instance_count`（INT，取前 N 条）、`repetitions`（INT，每条实例的重复轮数）、`status`（VARCHAR(32)，CHECK 只允许 `running` / `completed`）、`created_at`（DATETIME(6)）、`completed_at`（DATETIME(6) 可空）。需求里的 `started_at` **已删除**（创建即 `running`，恒等于 `created_at`），需求里的 `pending` 状态也不做。列表索引按 `created_at` 倒序分页。
+
+**`task` 加两列**：`experiment_id`（CHAR(36)，外键 → `experiment(experiment_id)` `ON DELETE RESTRICT`）与 `repetition`（INT），**两列都 NOT NULL**——需求原文写的是「允许为空 / 独立任务允许为空」，但本轮同时取消了独立创建任务的入口（删掉 `POST /api/admin/tasks`），任务只能由实验展开，因此没有无实验的任务。不加额外 CHECK（`repetition >= 1` 与「两列成对可空」都不加），也不加 `UNIQUE(experiment_id, instance_id, repetition)`：展开只在创建时跑一次。两列加进管理端任务列表项与详情，**不进 worker 通信协议与任务信封**（`task-envelope.schema.json`、claim/heartbeat/complete 全不变），worker 侧无需改动。
+
+**接口收敛**：删掉 `POST /api/admin/tasks`（Controller 的 POST、`CreateTaskRequest`、`TaskService.create`、openapi 的该 path 与 `TaskCreateIntegrationTest` 一并处理）；新增 `POST /api/admin/experiments`（创建即在同一事务里展开 N×R 条生成任务，201 返回实验字段）与 `GET /api/admin/experiments`（分页，`page` / `size` 夹紧与 `PageResult` 形状同任务列表，按 `created_at` 倒序，列表项即实验字段全部）。**不做实验详情**，也不做实验的删除 / 取消 / 重跑，不加按 `experiment_id` 过滤任务列表的参数；任务管理端其余接口（列表 / 详情 / 结果）与路径不变。
+
+**校验与错误码**：请求体 `name` / `agent_config_id` / `dataset_id` 必填，`instance_count >= 1`、`repetitions >= 1`，缺失或越界 400；配置不存在 404「agent 配置不存在」；数据集不存在 404「数据集不存在」；`instance_count` 超过该数据集在 `dataset_instance` 里的**实际行数** 400（不读 `dataset.instance_count`）。不设 N×R 的人工上限。
+
+**展开**：取该数据集 `instance_id` 升序前 N 条实例，每条实例展 R 条生成任务（`repetition` 1..R），全部 `pending`、`attempt = 0`、`executor = swebench_generate`，载荷由各自实例的 `data` 解析（沿用生成 16 字段校验器）。判分任务不预建；生成任务 `ok` 自动入队判分任务时继承 `experiment_id` 与同一条 `repetition`。
+
+**完成态**：新建 `ExperimentCompletionSweeper`（`@Scheduled` 周期 5s 写死，异常只记日志不外抛，仿 `TaskLeaseSweeper`），一条条件 UPDATE 把「该实验下所有 `task` 行都已终态（`succeeded` / `failed` / `exhausted`）」的 `running` 实验翻成 `completed` 并由数据库时钟落 `completed_at`；生成任务全失败也算完成。
+
+**配置删除保护扩到实验**：`countByAgentConfigId` 一并统计 `experiment.agent_config_id`，文案沿用、计数为两类引用之和；数据库侧 `experiment.agent_config_id` 外键 `ON DELETE RESTRICT` 兜底。
+
+**迁移**：新迁移里先清空 `task_result` 再清空 `task`（开发阶段不为过期持久化内容作兼容：旧任务没有 `experiment_id` / `repetition`，两列又要 NOT NULL）。
+
+**明确不在本轮**：前端页面、实验详情 / 列表过滤 / 删除 / 取消 / 重跑 / 重判、`dataset.instance_count` 的自动维护、给 `task` 加唯一约束、MyCode worker 任何改动（协议、信封、执行器都不变）。
+
+## 上一轮已交付（previous round）
+
+上一轮交付 **引入数据集表与数据集实例表，并修复判分载荷缺字段**。
 
 **两张新表 + 任务关联。** 新建 `dataset`（`id` / `name` / `revision` / `instance_count`）与 `dataset_instance`（`id` / `dataset_id` / `instance_id` / `data` JSON）；`task` 新增 `dataset_id` + `instance_id` 两列（外键 `task.dataset_id -> dataset(id) ON DELETE RESTRICT`，不建到 `dataset_instance` 的复合外键），管理端任务管理视图的列表项与详情都带这两列。本轮迁移顺带清空旧 `task_result` / `task` 行（旧行没有数据集关联，载荷字段集也已变更）。
 

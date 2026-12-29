@@ -21,8 +21,9 @@
 | POST | `/api/tasks/claim` | `capability.schema.json` | 200 + `task-envelope.schema.json`；无任务 204 |
 | POST | `/api/tasks/{task_id}/heartbeat` | `{worker_id, attempt}` | 200 + `{lease_seconds}` |
 | POST | `/api/tasks/{task_id}/complete` | `task-result.schema.json`（顶层 `{worker_id, attempt, status, result}`） | 200 + `{accepted, judge_task_id}`（`judge_task_id` 恒出现，无判分任务时为 `null`） |
-| POST | `/api/admin/tasks` | `{agent_config_id, dataset_id, instance_id}` | 201 + 管理端包装体，`data` 为任务管理视图（含解析出的 `payload`）；缺字段 400、实例/配置不存在 404 |
-| GET | `/api/admin/tasks` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），列表项含 `source_task_id`、可空的 `agent_config_id`、`dataset_id`、`instance_id` 与 `attempt` |
+| POST | `/api/admin/experiments` | `{name, description, agent_config_id, dataset_id, instance_count, repetitions}` | 201 + 管理端包装体，`data` 为实验管理视图（`experiment_id` / `name` / `description` / `agent_config_id` / `dataset_id` / `instance_count` / `repetitions` / `status` / `created_at` / `completed_at`）；必填字段缺失或空白、`instance_count < 1`、`repetitions < 1` 或 `instance_count` 超过数据集实际实例数 400，配置或数据集不存在 404 |
+| GET | `/api/admin/experiments` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），按 `created_at` 倒序，列表项为实验全部字段 |
+| GET | `/api/admin/tasks` | — | 200 + 管理端包装体，`data` 为分页结果（`page` / `size` / `total` / `items`），列表项含 `source_task_id`、可空的 `agent_config_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition` 与 `attempt` |
 | GET | `/api/admin/tasks/{task_id}` | — | 200 + 管理端包装体，`data` 为任务详情（列表项字段加 `payload`）；不存在 404 |
 | GET | `/api/admin/tasks/{task_id}/result` | — | 200 + 管理端包装体，`data` 为结果视图三字段（`task_id` / `result` / `completed_at`）；任务不存在或未完成 404「任务结果不存在」 |
 | GET | `/api/admin/datasets` | — | 200 + 管理端包装体，`data` 为全部数据集的数组（不分页，按 `id` 升序，每项 `id` / `name` / `revision` / `instance_count`） |
@@ -54,7 +55,7 @@
 
 ## 自动入队判分任务的触发范围
 
-生成任务 complete 时按下表决定，没有其它入口（管理端 `POST /api/admin/tasks` 只创建 `swebench_generate`，入参为配置编号 + 数据集编号 + 实例编号）：
+生成任务 complete 时按下表决定，没有其它入口（任务只能由 `POST /api/admin/experiments` 创建实验展开，展开出来的都是 `swebench_generate`；原 `POST /api/admin/tasks` 已下线）：
 
 | 生成提交情况 | 行为 |
 | --- | --- |

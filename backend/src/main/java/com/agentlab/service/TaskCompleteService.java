@@ -236,6 +236,9 @@ public class TaskCompleteService {
         judge.setSourceTaskId(generateTaskId);
         judge.setDatasetId(state.getDatasetId());
         judge.setInstanceId(state.getInstanceId());
+        // 判分是那一轮生成的一部分：继承来源生成任务的实验与重复轮次
+        judge.setExperimentId(state.getExperimentId());
+        judge.setRepetition(state.getRepetition());
         judge.setExecutor(SwebenchJudgeResultValidator.EXECUTOR);
         judge.setPayload(judgePayload);
         judge.setStatus(TaskService.STATUS_PENDING);

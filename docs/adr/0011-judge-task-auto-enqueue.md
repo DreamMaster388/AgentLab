@@ -16,6 +16,6 @@
 
 **`judge_task_id` 恒出现在 complete 响应里（无则为 `null`）。** 键始终出现而不是「没有就省略」：worker 侧不需要区分「字段缺失」与「没有判分任务」，重复提交也能拿到同一个编号（查询靠 `UNIQUE(source_task_id)` 反查）。代价是响应体从 `{accepted}` 变成两个键，`contracts/examples` 与全部 complete 相关测试要同步改。
 
-**没有主动创建入口。** 管理端 `POST /api/admin/tasks` 仍固定 `executor = swebench_generate`，不接受手工指定判分任务或 `model_patch`：判分任务的输入只能来自一条已完成的生成结果，放开入口就等于允许「凭空造判分任务」这种平台无法解释来源的行。将来要支持手工重判，那是「在已有判分任务上重置」而不是「新建第二个判分任务」，`UNIQUE(source_task_id)` 现在就把这条路留对了。
+**没有主动创建入口。** 管理端 `POST /api/admin/tasks` 仍固定 `executor = swebench_generate`（该入口后由 [0013](0013-experiment-layer-and-repetition.md) 删除，任务改为只能由创建实验展开，结论「判分任务没有主动创建入口」不变），不接受手工指定判分任务或 `model_patch`：判分任务的输入只能来自一条已完成的生成结果，放开入口就等于允许「凭空造判分任务」这种平台无法解释来源的行。将来要支持手工重判，那是「在已有判分任务上重置」而不是「新建第二个判分任务」，`UNIQUE(source_task_id)` 现在就把这条路留对了。
 
 代价汇总：一条实例两行、载荷多带一个 `model_patch`、`agent_config_id` 可在全链路为 `null`、校验器接口签名变更、complete 响应多一个键。外部协议（信封的 nullable、complete 响应、判分载荷形状）与数据库约束都变了，回退成本高，且「为什么判分入队挂在 complete 事务里」没有本记录很难看懂，因此留档。

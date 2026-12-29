@@ -84,7 +84,7 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> item = findItem(taskId);
 
         assertThat(item).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "experiment_id", "repetition", "executor", "status", "attempt", "created_at", "updated_at");
         assertThat(item.get("attempt")).as("新建任务 attempt 为 0").isEqualTo(0);
         assertThat(item).doesNotContainKeys("payload", "agent_config_name", "lease_seconds");
     }
@@ -133,7 +133,7 @@ class TaskListAndDetailIntegrationTest {
         Map<String, Object> detail = dataOfOk(get("/api/admin/tasks/" + taskId));
 
         assertThat(detail).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "experiment_id", "repetition", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(detail.get("payload")).isEqualTo(payload);
         assertThat(detail.get("status")).isEqualTo("pending");
         assertThat(detail.get("attempt")).isEqualTo(0);
@@ -189,15 +189,10 @@ class TaskListAndDetailIntegrationTest {
         return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("agent_config_id"));
     }
 
+    /** 任务只能由实验展开产生：为该样本建一条数据集实例，再展成 N=1、R=1 的实验。 */
     private String createTask(String configId, Map<String, Object> payload) {
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("agent_config_id", configId);
-        body.put("dataset_id", datasetId);
-        body.put("instance_id", payload.get("instance_id"));
-        ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return String.valueOf(((Map<String, Object>) response.getBody().get("data")).get("task_id"));
+        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     /** 最小合法载荷，字段值与契约定义的八个必填项对齐。 */

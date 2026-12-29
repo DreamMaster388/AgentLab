@@ -127,9 +127,9 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         String taskId = UUID.randomUUID().toString();
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?)",
+                        + "date_add(now(3), interval 60 second), ?, ?, '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId, TestPayloads.generate("gen__rollback-1"), "worker-gen-rollback",
                 datasetId, "gen__rollback-1");
 
@@ -284,9 +284,9 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, parseMap(payloadJson));
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?)",
+                        + "date_add(now(3), interval 60 second), ?, ?, '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId, payloadJson, workerId, datasetId, instanceId);
         return taskId;
     }
