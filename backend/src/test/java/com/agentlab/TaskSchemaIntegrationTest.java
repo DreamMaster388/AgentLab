@@ -57,8 +57,9 @@ class TaskSchemaIntegrationTest {
     void taskColumnsMatchSpec() {
         Map<String, Map<String, Object>> columns = columnsOf("task");
 
-        assertThat(columns).hasSize(14);
-        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt", "source_task_id", "dataset_id", "instance_id");
+        assertThat(columns).hasSize(16);
+        assertThat(columns).containsKeys("worker_id", "claimed_at", "lease_expires_at", "attempt", "source_task_id", "dataset_id", "instance_id",
+                "experiment_id", "repetition");
         assertThat(columns).doesNotContainKey("lease_seconds");
 
         Map<String, Object> attempt = columns.get("attempt");
@@ -115,7 +116,7 @@ class TaskSchemaIntegrationTest {
                         + " and kcu.constraint_name = rc.constraint_name "
                         + "where rc.constraint_schema = database() and kcu.table_name = 'task'");
 
-        assertThat(rows).hasSize(3);
+        assertThat(rows).hasSize(4);
         Map<String, Object> fk = rows.stream()
                 .filter(row -> "agent_config_id".equals(row.get("column_name")))
                 .findFirst()
@@ -162,7 +163,7 @@ class TaskSchemaIntegrationTest {
         String configId = createConfig();
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, dataset_id, instance_id) values (?, ?, ?, ?, 'test-ds', 'test-inst')",
+                "insert into task (task_id, agent_config_id, executor, payload, dataset_id, instance_id, experiment_id, repetition) values (?, ?, ?, ?, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 UUID.randomUUID().toString(), configId, "swebench_generate", "{\"instance_id\":\"a__b-1\"}");
 
         assertThatThrownBy(() -> jdbcTemplate.update(

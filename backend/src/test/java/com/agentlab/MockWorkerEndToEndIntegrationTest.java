@@ -68,6 +68,9 @@ class MockWorkerEndToEndIntegrationTest {
                     "delete from task where source_task_id is not null and dataset_id = ?",
                     createdDatasetId);
             jdbcTemplate.update("delete from task where dataset_id = ?", createdDatasetId);
+            // 实验也引用着数据集：任务删干净的下一步是把本次实验行删掉，否则外键挡住删数据集
+            jdbcTemplate.update("delete from experiment where dataset_id = ? and experiment_id <> ?",
+                    createdDatasetId, TestExperiments.SHARED_EXPERIMENT_ID);
             jdbcTemplate.update("delete from dataset_instance where dataset_id = ?", createdDatasetId);
             jdbcTemplate.update("delete from dataset where id = ?", createdDatasetId);
             createdDatasetId = null;
@@ -213,16 +216,9 @@ class MockWorkerEndToEndIntegrationTest {
         return String.valueOf(data.get("agent_config_id"));
     }
 
+    /** 任务只能由实验展开产生：把这条数据集实例展成 N=1、R=1 的实验，取它展开出的任务。 */
     private String createTask(String configId, String datasetId, String instanceId) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("agent_config_id", configId);
-        body.put("dataset_id", datasetId);
-        body.put("instance_id", instanceId);
-        ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> data = (Map<String, Object>) response.getBody().get("data");
-        return String.valueOf(data.get("task_id"));
+        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     private String statusOf(String taskId) {

@@ -13,6 +13,9 @@ import java.util.UUID;
  *
  * <p>直接插 task 行的用例统一引用 {@link #DATASET_ID} 与 {@link #INSTANCE_ID}；
  * {@link #ensure(JdbcTemplate)} 同时确保这条实例存在、且 {@code data} 是合法的 16 字段样本。
+ *
+ * <p>任务只能由实验展开产生，因此直接插 task 行的用例还要一个实验行：见
+ * {@link TestExperiments#ensure(JdbcTemplate, String)}。
  */
 final class TestDatasets {
 
@@ -24,8 +27,14 @@ final class TestDatasets {
     private TestDatasets() {
     }
 
-    /** 幂等准备测试数据集行、默认数据集实例行；可在每个 helper 里重复调用。 */
+    /** 幂等准备测试数据集行、默认数据集实例行，以及直接插 task 行所需的共享实验行。 */
     static void ensure(JdbcTemplate jdbcTemplate) {
+        ensureDatasetAndInstance(jdbcTemplate);
+        TestExperiments.ensureShared(jdbcTemplate);
+    }
+
+    /** 只备 {@code dataset} 与 {@code dataset_instance}（共享实验行要用到它们）。 */
+    static void ensureDatasetAndInstance(JdbcTemplate jdbcTemplate) {
         jdbcTemplate.update(
                 "insert ignore into dataset (id, name, revision, instance_count) values (?, ?, ?, 0)",
                 DATASET_ID, "测试数据集", "rev-test");
@@ -47,6 +56,7 @@ final class TestDatasets {
         jdbcTemplate.update(
                 "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
                 datasetId + ":" + instanceId, datasetId, instanceId, JSON.valueToTree(data).toString());
+        TestExperiments.ensureShared(jdbcTemplate);
         return datasetId;
     }
 
@@ -57,5 +67,6 @@ final class TestDatasets {
         jdbcTemplate.update(
                 "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
                 datasetId + ":" + instanceId, datasetId, instanceId, dataJson);
+        TestExperiments.ensureShared(jdbcTemplate);
     }
 }

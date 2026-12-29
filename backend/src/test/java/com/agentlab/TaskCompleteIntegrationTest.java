@@ -143,7 +143,7 @@ class TaskCompleteIntegrationTest {
         Map<String, Object> data = (Map<String, Object>) detail.getBody().get("data");
 
         assertThat(data).containsOnlyKeys(
-                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "executor", "payload", "status", "attempt", "created_at", "updated_at");
+                "task_id", "agent_config_id", "source_task_id", "dataset_id", "instance_id", "experiment_id", "repetition", "executor", "payload", "status", "attempt", "created_at", "updated_at");
         assertThat(data.get("status")).isEqualTo("succeeded");
     }
 
@@ -329,9 +329,9 @@ class TaskCompleteIntegrationTest {
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
                         + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
+                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId, TestPayloads.generate(instanceId), workerId);
         return taskId;
     }

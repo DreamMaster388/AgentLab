@@ -47,7 +47,9 @@ tags:
   - name: tasks
     description: 任务领取、续租与结果回传
   - name: admin-tasks
-    description: 管理端任务查询与创建（响应使用管理端包装体）
+    description: 管理端任务查询（响应使用管理端包装体）
+  - name: admin-experiments
+    description: 管理端实验创建与查询（响应使用管理端包装体）
   - name: admin-datasets
     description: 管理端数据集与数据集实例只读查询（响应使用管理端包装体）
   - name: agent-configs
@@ -262,6 +264,95 @@ paths:
         '404':
           $ref: '#/components/responses/AgentConfigNotFound'
 
+  /api/admin/experiments:
+    post:
+      tags: [admin-experiments]
+      operationId: createExperiment
+      summary: 创建实验并展开任务
+      description: |
+        管理端创建实验：入参是实验名（必填、允许重名）、可选描述、配置编号、数据集编号、
+        取前 N 条实例（`instance_count`，按 `instance_id` 升序，不随机）、每条实例重复 R 轮
+        （`repetitions`）。平台在同一个事务里落一条 `running` 状态的实验行，并展开 N×R 条
+        `swebench_generate` 任务（每条带 `experiment_id` 与从 1 开始的 `repetition`，`pending`、
+        `attempt = 0`）。没有草稿态、也没有单独的发布动作；判分任务不预建，由生成任务成功时
+        自动入队并继承同一对实验与轮次。
+        `name` / `agent_config_id` / `dataset_id` 缺失或空白、`instance_count < 1`、`repetitions < 1`
+        返回 400 包装体；配置或数据集不存在返回 404 包装体；`instance_count` 超过数据集实际实例
+        条数返回 400 包装体。其余多余字段宽松忽略（无人工上限）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExperimentRequest'
+      responses:
+        '201':
+          description: 创建成功，返回实验管理视图（任务已在同一事务内展开）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentResponse'
+        '400':
+          description: 缺必填字段、数值小于 1，或 `instance_count` 超过数据集实际实例条数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: instance_count 不能超过数据集实例条数
+                data: null
+        '404':
+          description: 配置或数据集不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: agent 配置不存在
+                data: null
+    get:
+      tags: [admin-experiments]
+      operationId: listExperiments
+      summary: 查询实验列表
+      description: |
+        管理端实验列表：响应包管理端统一包装体，`data` 是分页结果，按创建时间倒序。
+        `page` 缺省 1、`size` 缺省 20，越界值夹紧到合法范围（`page >= 1`、`1 <= size <= 100`），
+        非整数参数返回 400 包装体。列表项字段与创建响应一致（含 `instance_count` 与 `repetitions`）。
+      parameters:
+        - name: page
+          in: query
+          required: false
+          description: 页码，缺省 1，小于 1 时夹紧到 1。
+          schema:
+            type: integer
+            default: 1
+        - name: size
+          in: query
+          required: false
+          description: 每页条数，缺省 20，超过 100 夹紧到 100。
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: 实验列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentListResponse'
+        '400':
+          description: 分页参数不是整数
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 400
+                message: 参数 page 不合法
+                data: null
+
   /api/admin/tasks:
     get:
       tags: [admin-tasks]
@@ -316,49 +407,6 @@ paths:
                 message: 服务器内部错误
                 data: null
 
-    post:
-      tags: [admin-tasks]
-      operationId: createAdminTask
-      summary: 创建生成任务
-      description: |
-        管理端创建生成任务：入参是配置编号 + 数据集编号 + 实例编号，平台按 `(dataset_id, instance_id)`
-        查 `dataset_instance`、解析它的 `data`（16 字段原始样本，不含金标 `patch`）作为任务载荷落库。
-        旧的 `payload` 字段不再支持（传了被宽松忽略）。`executor` 固定 `swebench_generate`、`status` 固定
-        `pending`；其余多余字段（`executor` / `task_id` / `created_at` 等）宽松忽略。
-        缺 `agent_config_id` / `dataset_id` / `instance_id` 返回 400 包装体；数据集实例或配置不存在返回 404 包装体。
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateTaskRequest'
-      responses:
-        '201':
-          description: 创建成功，返回完整任务管理视图（含解析出的 `payload`）
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminTaskDetailResponse'
-        '400':
-          description: 缺必填字段，或实例样本不符合载荷校验器
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminError'
-              example:
-                code: 400
-                message: dataset_id 必填
-                data: null
-        '404':
-          description: 数据集实例或 agent 配置不存在
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminError'
-              example:
-                code: 404
-                message: 数据集实例不存在
-                data: null
 
   /api/admin/datasets:
     get:
@@ -594,6 +642,8 @@ components:
         - source_task_id
         - dataset_id
         - instance_id
+        - experiment_id
+        - repetition
         - executor
         - status
         - attempt
@@ -619,6 +669,14 @@ components:
         instance_id:
           type: string
           description: 数据集内的实例编号。
+        experiment_id:
+          type: string
+          format: uuid
+          description: 该任务所属的实验编号。
+        repetition:
+          type: integer
+          minimum: 1
+          description: 该任务所在的是第几轮（每条实例从 1 起算），不随领取或重试变化。
         executor:
           type: string
           enum: [swebench_generate, swebench_judge]
@@ -645,6 +703,8 @@ components:
         - source_task_id
         - dataset_id
         - instance_id
+        - experiment_id
+        - repetition
         - executor
         - payload
         - status
@@ -674,6 +734,14 @@ components:
         instance_id:
           type: string
           description: 数据集内的实例编号。
+        experiment_id:
+          type: string
+          format: uuid
+          description: 该任务所属的实验编号。
+        repetition:
+          type: integer
+          minimum: 1
+          description: 该任务所在的是第几轮（每条实例从 1 起算），不随领取或重试变化。
         payload:
           type: object
           additionalProperties: true
@@ -692,11 +760,19 @@ components:
           type: string
           format: date-time
 
-    CreateTaskRequest:
+    CreateExperimentRequest:
       type: object
       additionalProperties: false
-      required: [agent_config_id, dataset_id, instance_id]
+      required: [name, agent_config_id, dataset_id, instance_count, repetitions]
       properties:
+        name:
+          type: string
+          minLength: 1
+          description: 实验名称，必填、允许重名。
+        description:
+          type: string
+          nullable: true
+          description: 实验描述，可缺省。
         agent_config_id:
           type: string
           format: uuid
@@ -705,10 +781,108 @@ components:
           type: string
           minLength: 1
           description: 数据集编号（如 `swebenchlite`）。
-        instance_id:
+        instance_count:
+          type: integer
+          minimum: 1
+          description: 取数据集内按 `instance_id` 升序的前 N 条实例（不随机）。
+        repetitions:
+          type: integer
+          minimum: 1
+          description: 每条实例的重复轮数，1 起算；与任务的 `attempt`（重试次数）无关。
+
+    ExperimentView:
+      type: object
+      additionalProperties: false
+      required:
+        - experiment_id
+        - name
+        - description
+        - agent_config_id
+        - dataset_id
+        - instance_count
+        - repetitions
+        - status
+        - created_at
+        - completed_at
+      properties:
+        experiment_id:
           type: string
-          minLength: 1
-          description: 数据集内的实例编号（如 `astropy__astropy-12907`）。
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+          description: 实验描述，未填时为 `null`。
+        agent_config_id:
+          type: string
+          format: uuid
+        dataset_id:
+          type: string
+        instance_count:
+          type: integer
+          minimum: 1
+        repetitions:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum: [running, completed]
+          description: 实验状态；创建即 `running`，名下任务全部终态后由扫描器写 `completed`。
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: 完成时间，未完成时为 `null`。
+
+    ExperimentResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/ExperimentView'
+
+    ExperimentPage:
+      type: object
+      additionalProperties: false
+      required: [page, size, total, items]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExperimentView'
+
+    ExperimentListResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/ExperimentPage'
 
     AdminDatasetView:
       type: object

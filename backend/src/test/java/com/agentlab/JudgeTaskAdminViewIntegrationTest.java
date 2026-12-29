@@ -64,8 +64,9 @@ class JudgeTaskAdminViewIntegrationTest {
                 "/api/admin/agent-configs/" + configId, HttpMethod.DELETE, null, Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        // 一条生成任务 + 展开它的那条实验 = 2；判分任务（agent_config_id 为空）不计
         assertThat(String.valueOf(response.getBody().get("message")))
-                .isEqualTo("agent 配置已被 1 个任务引用，禁止删除");
+                .isEqualTo("agent 配置已被 2 个任务引用，禁止删除");
     }
 
     // ---------- helpers ----------
@@ -121,23 +122,15 @@ class JudgeTaskAdminViewIntegrationTest {
         payload.put("difficulty", "15 min - 1 hour");
         payload.put("hints_text", "");
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, payload);
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("agent_config_id", configId);
-        body.put("dataset_id", datasetId);
-        body.put("instance_id", instanceId);
-        ResponseEntity<Map> response = restTemplate.postForEntity("/api/admin/tasks", body, Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> data = (Map<String, Object>) response.getBody().get("data");
-        return String.valueOf(data.get("task_id"));
+        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     private String insertJudgeTask(String sourceTaskId) {
         String taskId = UUID.randomUUID().toString();
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
-                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"astropy__astropy-12907\"}' as json), 'pending', 0, 'test-ds', 'test-inst')",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
+                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"astropy__astropy-12907\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, sourceTaskId);
         return taskId;
     }

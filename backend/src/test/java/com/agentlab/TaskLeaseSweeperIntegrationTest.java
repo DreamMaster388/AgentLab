@@ -137,9 +137,9 @@ class TaskLeaseSweeperIntegrationTest {
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
                         + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, ?, now(3), "
-                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst')",
+                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId, attempt, workerId, leaseOffsetSeconds);
         return taskId;
     }
@@ -149,8 +149,8 @@ class TaskLeaseSweeperIntegrationTest {
         String taskId = UUID.randomUUID().toString();
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst')",
+                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
+                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 taskId, configId);
         return taskId;
     }

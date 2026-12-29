@@ -211,16 +211,16 @@ class JudgeTaskLifecycleIntegrationTest {
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
                 "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id) "
+                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
                         + "values (?, ?, 'swebench_generate', cast(? as json), 'succeeded', 1, "
-                        + "'worker-gen', now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst')",
+                        + "'worker-gen', now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 generateId, configId, payload);
         String judgePayload = payload.substring(0, payload.length() - 1)
                 + ",\"model_patch\":\"" + MODEL_PATCH.replace("\\", "\\\\").replace("\n", "\\n") + "\"}";
         TestDatasets.ensure(jdbcTemplate);
         jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id) "
-                        + "values (?, null, ?, 'swebench_judge', cast(? as json), 'pending', 0, 'test-ds', 'test-inst')",
+                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
+                        + "values (?, null, ?, 'swebench_judge', cast(? as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
                 UUID.randomUUID().toString(), generateId, judgePayload);
         return generateId;
     }

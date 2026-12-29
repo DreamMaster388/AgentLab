@@ -30,6 +30,12 @@ public class AdminTaskSummary {
     /** 数据集内的实例编号。 */
     private String instanceId;
 
+    /** 所属实验编号。 */
+    private String experimentId;
+
+    /** 重复轮次：同一实验、同一实例的第几条独立任务，从 1 开始。 */
+    private Integer repetition;
+
     private String executor;
 
     private String status;
@@ -48,6 +54,8 @@ public class AdminTaskSummary {
                 .sourceTaskId(entity.getSourceTaskId())
                 .datasetId(entity.getDatasetId())
                 .instanceId(entity.getInstanceId())
+                .experimentId(entity.getExperimentId())
+                .repetition(entity.getRepetition())
                 .executor(entity.getExecutor())
                 .status(entity.getStatus())
                 .attempt(entity.getAttempt())

@@ -27,6 +27,11 @@ public class TaskCompleteState {
 
     private String instanceId;
 
+    /** 任务的所属实验与重复轮次：判分任务继承来源生成任务的这一对值。 */
+    private String experimentId;
+
+    private Integer repetition;
+
     /** 任务的 JSON 载荷原样带出，供结果校验器读取。 */
     private String payload;
 

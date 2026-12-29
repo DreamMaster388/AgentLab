@@ -145,11 +145,21 @@ class ImportSwebenchLiteIntegrationTest {
                 "/mnt/data/lyd/hf/datasets/SWE-bench___swe-bench_lite/default/0.0.0/"
                         + revision + "/swe-bench_lite-test.arrow"}) {
             Path path = Path.of(candidate);
-            if (Files.isRegularFile(path)) {
+            // 缓存存在但当前用户真读不到（受限挂载）时按「本机没有可用缓存」跳过：
+            // 只看 Files.isReadable 不够，实际 open 才拿得到真实结论
+            if (Files.isRegularFile(path) && canOpen(path)) {
                 return path;
             }
         }
         return null;
+    }
+
+    private static boolean canOpen(Path path) {
+        try (var ignored = Files.newInputStream(path)) {
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     private String mysqlCommand() {
