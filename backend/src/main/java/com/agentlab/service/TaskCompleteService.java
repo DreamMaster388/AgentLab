@@ -13,6 +13,7 @@ import com.agentlab.entity.TaskResult;
 import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
+import com.agentlab.transaction.DeadlockRetryTemplate;
 import com.agentlab.validation.ResultValidatorRegistry;
 import com.agentlab.validation.SwebenchJudgeResultValidator;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,10 +23,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -50,9 +48,6 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class TaskCompleteService {
 
-    /** 死锁重试次数上限，与领取、心跳一致：死锁是瞬态，重试比让 worker 看到 503 好。 */
-    private static final int MAX_DEADLOCK_RETRIES = 3;
-
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final TaskMapper taskMapper;
@@ -63,7 +58,7 @@ public class TaskCompleteService {
 
     private final ResultValidatorRegistry resultValidatorRegistry;
 
-    private final TransactionTemplate transactionTemplate;
+    private final DeadlockRetryTemplate deadlockRetryTemplate;
 
     /**
      * 一次提交的判定结果。拒绝类判定要在事务提交后才抛出，所以结果先从事务里带出来：
@@ -86,12 +81,14 @@ public class TaskCompleteService {
     /**
      * 提交一条任务的结果。
      *
-     * <p>数据库访问异常（含取不到连接、超时与死锁重试耗尽）统一翻译成
-     * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
-     * 据此退避重试。其它异常保持原样上抛。
+     * <p>数据库访问异常（含取不到连接、超时与死锁重试耗尽）由
+     * {@link DeadlockRetryTemplate} 统一翻译成 {@link ServiceUnavailableException}：对 worker
+     * 而言这是「现在不行、稍后可能行」，据此退避重试。其它异常保持原样上抛。
      */
     public String complete(String taskId, CompleteRequest request) {
-        Completion completion = runWithDeadlockRetry(taskId, request);
+        Completion completion = deadlockRetryTemplate.execute(
+                "任务 " + taskId + " 提交结果", "任务队列不可用",
+                status -> completeInTransaction(taskId, request));
         switch (completion.outcome()) {
             case NOT_FOUND -> throw new NotFoundException("任务不存在");
             case LEASE_LOST -> throw new LeaseLostException("任务租约已失效");
@@ -102,25 +99,6 @@ public class TaskCompleteService {
             }
         }
         return completion.judgeTaskId();
-    }
-
-    private Completion runWithDeadlockRetry(String taskId, CompleteRequest request) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return transactionTemplate.execute(status -> completeInTransaction(taskId, request));
-            } catch (DataAccessException | TransactionException ex) {
-                if (isDeadlock(ex)) {
-                    if (attempt >= MAX_DEADLOCK_RETRIES) {
-                        log.warn("任务 {} 提交结果连续 {} 次遇到死锁，放弃本次尝试", taskId, attempt);
-                        throw new ServiceUnavailableException("任务队列不可用");
-                    }
-                    log.debug("任务 {} 提交结果遇到死锁，第 {} 次重试", taskId, attempt);
-                    continue;
-                }
-                log.warn("任务 {} 提交结果时数据库不可用: {}", taskId, ex.getMessage());
-                throw new ServiceUnavailableException("任务队列不可用");
-            }
-        }
     }
 
     /**
@@ -264,14 +242,5 @@ public class TaskCompleteService {
             log.warn("查询任务 {} 结果时数据库不可用: {}", taskId, ex.getMessage());
             throw new ServiceUnavailableException("任务队列不可用");
         }
-    }
-
-    private static boolean isDeadlock(Throwable ex) {
-        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sqlException && sqlException.getErrorCode() == 1213) {
-                return true;
-            }
-        }
-        return false;
     }
 }
