@@ -6,24 +6,23 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 05 按执行器分派的结果校验器：{@code swebench_generate} 的子类只要求
- * {@code result.instance_id} 是非空字符串且等于任务载荷里的那个，其余字段一律放行；
- * 校验不过 400 且整个事务回滚；执行器没有对应校验器时 500；已完成的同 worker 重复提交
- * 仍 200 短路、不跑子类。
- *
- * <p>期望值来自规格：状态码、库里状态与行数，不由被测代码推导。
+ * 按执行器分派的结果校验只保留业务真正依赖的形状：生成 {@code ok} 要 {@code model_patch}
+ * 字符串，判分 {@code ok} 要 {@code resolved} 布尔值。{@code instance_id} 不再要求，也不与
+ * 任务载荷比对；校验不过 400 且整个事务回滚，已完成的同 worker 重复提交 200 短路。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
@@ -36,12 +35,12 @@ class TaskCompleteResultValidatorIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
-    @DisplayName("ok 提交带 instance_id 与 model_patch 即可通过：其余字段一律不校验")
-    void minimalResultWithMatchingInstanceIdIsAccepted() {
+    @DisplayName("ok 提交只带 model_patch 即可通过：不要求 instance_id")
+    void modelPatchAloneIsAccepted() {
         String taskId = claimedTask("worker-min", "min__case-1", "swebench_generate");
 
         ResponseEntity<Map> response = complete(taskId,
-                body("worker-min", "ok", Map.of("instance_id", "min__case-1", "model_patch", "patch")));
+                body("worker-min", "ok", Map.of("model_patch", "patch")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
@@ -49,11 +48,11 @@ class TaskCompleteResultValidatorIntegrationTest {
     }
 
     @Test
-    @DisplayName("结果体带任意未知字段都放行：校验器不比对未知键")
-    void unknownFieldsAreAllowed() {
+    @DisplayName("结果体带任意未知字段或与载荷不一致的 instance_id 都放行")
+    void unknownFieldsAndInstanceIdAreIgnored() {
         String taskId = claimedTask("worker-unknown", "unk__case-1", "swebench_generate");
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("instance_id", "unk__case-1");
+        result.put("instance_id", "other__case-99");
         result.put("model_patch", "patch");
         result.put("steps", "not-a-number");
         result.put("error", 42);
@@ -66,26 +65,23 @@ class TaskCompleteResultValidatorIntegrationTest {
     }
 
     @Test
-    @DisplayName("结果体不合规一律 400：缺 instance_id、非字符串、空串、与载荷不符，且任务与结果表都不动")
-    void invalidResultsReturn400AndChangeNothing() {
+    @DisplayName("生成 ok 但 model_patch 缺失或非字符串 → 400，且任务与结果表都不动")
+    void okWithoutStringModelPatchReturns400() {
         String taskId = claimedTask("worker-val", "val__case-1", "swebench_generate");
         Map<String, Object> before = jdbcTemplate.queryForMap(
                 "select status, worker_id, claimed_at, lease_expires_at, updated_at from task where task_id = ?",
                 taskId);
 
-        List<Map<String, Object>> invalidResults = List.of(
-                Map.of("model_patch", "patch"),
-                Map.of("instance_id", 123, "model_patch", "patch"),
-                Map.of("instance_id", "", "model_patch", "patch"),
-                Map.of("instance_id", "   ", "model_patch", "patch"),
-                Map.of("instance_id", "val__case-99", "model_patch", "patch"),
-                Map.of(),
-                Map.of("instance_id", List.of("val__case-1"), "model_patch", "patch"));
+        for (String rawResult : List.of(
+                "{}",
+                "{\"model_patch\":null}",
+                "{\"model_patch\":42}",
+                "{\"model_patch\":{\"diff\":\"x\"}}",
+                "{\"model_patch\":[\"x\"]}",
+                "{\"model_patch\":true}")) {
+            ResponseEntity<Map> response = completeRaw(taskId, "worker-val", "ok", rawResult);
 
-        for (Map<String, Object> result : invalidResults) {
-            ResponseEntity<Map> response = complete(taskId, body("worker-val", "ok", result));
-
-            assertThat(response.getStatusCode()).as("结果体 %s", result).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(response.getStatusCode()).as("结果体 %s", rawResult).isEqualTo(HttpStatus.BAD_REQUEST);
             assertThat(response.getBody()).containsOnlyKeys("detail");
             assertThat(String.valueOf(response.getBody().get("detail"))).isNotBlank();
         }
@@ -97,28 +93,27 @@ class TaskCompleteResultValidatorIntegrationTest {
     }
 
     @Test
-    @DisplayName("status = error 的提交同样过结果校验器：缺 instance_id 也 400")
-    void errorStatusAlsoGoesThroughResultValidator() {
+    @DisplayName("status = error 的提交不要求 model_patch，落 failed 并入库")
+    void errorStatusDoesNotRequireModelPatch() {
         String taskId = claimedTask("worker-err", "err__case-1", "swebench_generate");
 
         ResponseEntity<Map> response = complete(taskId, body("worker-err", "error", Map.of("error", "boom")));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(statusOf(taskId)).isEqualTo("claimed");
-        assertThat(countResults(taskId)).isZero();
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(statusOf(taskId)).isEqualTo("failed");
+        assertThat(countResults(taskId)).isEqualTo(1);
     }
 
     @Test
     @DisplayName("已完成任务的同 worker 重复提交短路在子类校验之前：结果体不合规仍 200 且不改库")
     void duplicateShortCircuitsBeforeResultValidator() {
         String taskId = claimedTask("worker-short", "short__case-1", "swebench_generate");
-        assertThat(complete(taskId, body("worker-short", "ok",
-                Map.of("instance_id", "short__case-1", "model_patch", "first")))
+        assertThat(complete(taskId, body("worker-short", "ok", Map.of("model_patch", "first")))
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> resultBefore = jdbcTemplate.queryForMap(
                 "select * from task_result where task_id = ?", taskId);
 
-        ResponseEntity<Map> response = complete(taskId, body("worker-short", "ok", Map.of("model_patch", "x")));
+        ResponseEntity<Map> response = complete(taskId, body("worker-short", "ok", Map.of()));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
@@ -131,6 +126,15 @@ class TaskCompleteResultValidatorIntegrationTest {
 
     private ResponseEntity<Map> complete(String taskId, Map<String, Object> body) {
         return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete", body, Map.class);
+    }
+
+    private ResponseEntity<Map> completeRaw(String taskId, String workerId, String status, String rawResult) {
+        String body = "{\"worker_id\":\"" + workerId + "\",\"attempt\":1,\"status\":\"" + status
+                + "\",\"result\":" + rawResult + "}";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return restTemplate.postForEntity("/api/tasks/" + taskId + "/complete",
+                new HttpEntity<>(body, headers), Map.class);
     }
 
     private static Map<String, Object> body(String workerId, String status, Map<String, Object> result) {

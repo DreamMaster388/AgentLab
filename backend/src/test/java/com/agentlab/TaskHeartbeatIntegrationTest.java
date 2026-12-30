@@ -109,8 +109,7 @@ class TaskHeartbeatIntegrationTest {
                 Map.of("worker_id", "", "attempt", 1),
                 Map.of("worker_id", "   ", "attempt", 1),
                 Map.of("worker_id", 123, "attempt", 1),
-                Map.of("worker_id", "x".repeat(129), "attempt", 1),
-                Map.of("worker_id", "worker-bad", "attempt", 1, "unknown_field", 1)
+                Map.of("worker_id", "x".repeat(129), "attempt", 1)
         );
 
         for (Map<String, Object> body : invalidBodies) {
@@ -123,6 +122,20 @@ class TaskHeartbeatIntegrationTest {
         }
 
         assertThat(rowOf(taskId).get("lease_expires_at")).isEqualTo(before.get("lease_expires_at"));
+    }
+
+    @Test
+    @DisplayName("请求体里的多余字段被忽略，心跳照常成功")
+    void unknownFieldsAreIgnored() {
+        String taskId = claimedTask("worker-extra-field", 60);
+
+        ResponseEntity<Map> response = restTemplate.postForEntity(
+                "/api/tasks/" + taskId + "/heartbeat",
+                Map.of("worker_id", "worker-extra-field", "attempt", 1, "unknown_field", 1),
+                Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsOnlyKeys("lease_seconds");
     }
 
     @Test

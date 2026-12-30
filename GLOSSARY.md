@@ -86,7 +86,7 @@ worker 用 `POST /api/tasks/claim` 上报能力、从可领取队列里取走一
 
 worker 上报给平台的能力声明，结构由 `schemas/capability.schema.json` 定义，即 claim 请求体本身（`worker_id` + `executors` + 可选 `wait_seconds`）。capability 不包含资源维度（CPU/GPU/磁盘），平台只按 `executors` 匹配派发。
 
-平台按 schema 严格校验：缺 `worker_id` / `executors`、`executors` 为空或含非法执行器、`wait_seconds` 越出 `[0, 60]`、出现未知字段，一律 400，不夹紧、不忽略。`wait_seconds` 缺省 30，允许小数，向下取整到毫秒作为挂起截止点。
+平台只校验服务真正用到的部分：缺 `worker_id` / `executors`、`executors` 为空或不是字符串数组、`wait_seconds` 不是 `[0, 60]` 内的数字，一律 400。未知字段、未知执行器与重复执行器不拒绝（查询匹配不到就返回 204）。`wait_seconds` 缺省 30，允许小数，向下取整到毫秒作为挂起截止点。
 
 避免使用：worker 画像、能力画像。
 
@@ -122,11 +122,11 @@ worker 内按任务类型分派的执行单元，取值为 `swebench_generate` �
 
 ## 载荷（payload）
 
-任务记录与任务信封里承载实例数据的字段，形状按 `executor` 区分，两份都严格校验、拒绝未知字段。载荷由平台从 `dataset_instance.data` 解析而来，不是调用方手写的输入。
+任务记录与任务信封里承载实例数据的字段，形状按 `executor` 区分。载荷由平台从 `dataset_instance.data` 原样复制而来，不是调用方手写的输入；后端不做字段级校验或裁剪，`data` 的形状约束由导入脚本负责（16 字段白名单并剔除金标 `patch`）。
 
-`swebench_generate` 的载荷是 SWE-bench 实例的完整记录（16 字段）：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`FAIL_TO_PASS`、`PASS_TO_PASS`、`repo`、`version`、`log_parser`、`eval_type`、`base_commit`、`environment_setup_commit`、`created_at`、`difficulty`、`hints_text`（`SwebenchPayloadValidator`）。不含 gold `patch` 字段：那是标准答案，下发即泄漏；也不含 `test_files`。`test_patch`、`hints_text`、`difficulty` 允许空串，`FAIL_TO_PASS`、`PASS_TO_PASS` 允许空数组（元素必须是非空字符串），其余字符串字段非空。
+`swebench_generate` 的载荷是 SWE-bench 实例的完整记录（16 字段）：`instance_id`、`image`、`problem_statement`、`eval_script`、`test_patch`、`FAIL_TO_PASS`、`PASS_TO_PASS`、`repo`、`version`、`log_parser`、`eval_type`、`base_commit`、`environment_setup_commit`、`created_at`、`difficulty`、`hints_text`。不含 gold `patch` 字段：那是标准答案，下发即泄漏；也不含 `test_files`。
 
-`swebench_judge` 的载荷是与生成载荷同形的 16 字段加上第 17 个字段 `model_patch`（字符串、允许空串），由 `SwebenchJudgePayloadValidator` 校验。`model_patch` 从来源生成任务的结果体 `result.model_patch` 取得，其余 16 字段按任务的 `(dataset_id, instance_id)` 从 `dataset_instance` 重读解析、不依赖生成任务载荷的副本；判分信封自包含，worker 不必回查平台。
+`swebench_judge` 的载荷是与生成载荷同形的 16 字段加上第 17 个字段 `model_patch`（字符串、允许空串）。`model_patch` 从来源生成任务的结果体 `result.model_patch` 取得，其余 16 字段按任务的 `(dataset_id, instance_id)` 从 `dataset_instance` 重读解析、不依赖生成任务载荷的副本；判分信封自包含，worker 不必回查平台。
 
 通过后原样存进 `task.payload` 的 JSON 列，不裁剪键、不做归一化。
 
@@ -154,14 +154,12 @@ complete 响应体是 `{"accepted": bool, "judge_task_id": string|null}`：`judg
 
 ## 结果校验器（result validator）
 
-按执行器分派的结果校验子类，一个执行器对应一个实现：`com.agentlab.validation.ResultValidator` 声明 `String executor()` 与 `void validate(Task task, String status, JsonNode result)`，实现类各自声明自己负责的 `executor` 字符串，由 Spring 自动收集成注册表（`ResultValidatorRegistry`）。注册表在启动时装配：同一个 `executor` 被两个实现声明则启动即失败；某个 `executor` 没有实现时，入站提交按平台缺陷处理，返回 500。
+按执行器分派的结果校验子类，一个执行器对应一个实现：`com.agentlab.validation.ResultValidator` 声明 `String executor()` 与 `void validate(String status, JsonNode result)`，实现类各自声明自己负责的 `executor` 字符串，由 Spring 自动收集成注册表（`ResultValidatorRegistry`）。注册表在启动时装配：同一个 `executor` 被两个实现声明则启动即失败；某个 `executor` 没有实现时，入站提交按平台缺陷处理，返回 500。
 
 校验器只约束结果体的形状，不碰 `worker_id`、租约、幂等——那些是公共协议校验与归属判定的职责。`status`（`ok` / `error`）作为入参下传，因为「`ok` 必须有某个字段」这类规则只能看着 `status` 判；校验器不改 `status`，也不决定任务终态。校验不通过抛 `BadRequestException`，一律 400，文案由校验器给出。两个实现：
 
-- `swebench_generate`：`result.instance_id` 必须是非空字符串且等于 `task.payload.instance_id`；`status = ok` 还要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求 `model_patch`。其余字段一律不校验、未知字段放行。
-- `swebench_judge`：`result.instance_id` 必须是非空字符串且等于 `task.payload.instance_id`；`status = ok` 还要求 `result.resolved` 是布尔值，`status = error` 只校验 `instance_id`。其余字段一律不校验、未知字段放行。
-
-结果校验器不是任务载荷校验器：载荷校验（`SwebenchPayloadValidator` / `SwebenchJudgePayloadValidator`）服务于任务创建（管理端创建与判分任务入队），是另一条入站边界。
+- `swebench_generate`：`status = ok` 要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果，判分任务靠它组装输入），`status = error` 不做要求。不要求 `instance_id`、不与任务载荷比对，其余字段一律不校验、未知字段放行。
+- `swebench_judge`：`status = ok` 要求 `result.resolved` 是布尔值，`status = error` 不做要求。不要求 `instance_id`、不与任务载荷比对，其余字段一律不校验、未知字段放行。
 
 避免使用：校验插件、结果校验接口（指代协议端点时会混淆）。
 
@@ -177,7 +175,7 @@ complete 响应体是 `{"accepted": bool, "judge_task_id": string|null}`：`judg
 
 ## 心跳（heartbeat）
 
-worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求体只有 `{"worker_id": ..., "attempt": ...}`（严格校验，未知字段 / 缺失 / 空串 / `attempt` 非整数或小于 1 一律 400），响应只有 `{"lease_seconds": ...}`。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
+worker 执行期间调用 `POST /api/tasks/{task_id}/heartbeat` 续租，请求体需要 `{"worker_id": ..., "attempt": ...}`（缺失 / `worker_id` 非字符串或空串或超长 / `attempt` 非整数或小于 1 一律 400，多余字段忽略），响应只有 `{"lease_seconds": ...}`。heartbeat 只续租，不携带进度、不携带结果，也不因取消而中断正在跑的任务。
 
 心跳的判定顺序固定：行不存在 404；不是 `claimed`（`expired` / `succeeded` / `failed` / `exhausted` / `pending`）一律 410，不看 `worker_id`；仍是 `claimed` 但 `lease_expires_at` 已过期一律 410，并按「到期回收」规则惰性刷成 `expired` 或 `exhausted`；请求 `attempt` 小于当前 → 410（旧执行，租约已让给新 attempt）；`attempt` 大于当前 → 409「执行编号冲突」；`attempt` 相等且 `worker_id` 不一致 → 409「任务不属于该 worker」；只有 `attempt` 与 `worker_id` 都对且未过期才续租 200。过期仍优先于归属，但归属判定现在要 `attempt` 与 `worker_id` 两项都对。数据库不可用统一 503。
 
@@ -318,7 +316,7 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 **校验与错误码**：请求体 `name` / `agent_config_id` / `dataset_id` 必填，`instance_count >= 1`、`repetitions >= 1`，缺失或越界 400；配置不存在 404「agent 配置不存在」；数据集不存在 404「数据集不存在」；`instance_count` 超过该数据集在 `dataset_instance` 里的**实际行数** 400（不读 `dataset.instance_count`）。不设 N×R 的人工上限。
 
-**展开**：取该数据集 `instance_id` 升序前 N 条实例，每条实例展 R 条生成任务（`repetition` 1..R），全部 `pending`、`attempt = 0`、`executor = swebench_generate`，载荷由各自实例的 `data` 解析（沿用生成 16 字段校验器）。判分任务不预建；生成任务 `ok` 自动入队判分任务时继承 `experiment_id` 与同一条 `repetition`。
+**展开**：取该数据集 `instance_id` 升序前 N 条实例，每条实例展 R 条生成任务（`repetition` 1..R），全部 `pending`、`attempt = 0`、`executor = swebench_generate`，载荷直接复制各自实例的 `data`。判分任务不预建；生成任务 `ok` 自动入队判分任务时继承 `experiment_id` 与同一条 `repetition`。
 
 **完成态**：新建 `ExperimentCompletionSweeper`（`@Scheduled` 周期 5s 写死，异常只记日志不外抛，仿 `TaskLeaseSweeper`），一条条件 UPDATE 把「该实验下所有 `task` 行都已终态（`succeeded` / `failed` / `exhausted`）」的 `running` 实验翻成 `completed` 并由数据库时钟落 `completed_at`；生成任务全失败也算完成。
 

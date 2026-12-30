@@ -160,23 +160,14 @@ class TaskClaimIntegrationTest {
         String configId = createConfig("请求体不合规");
         String taskId = createTask(configId, examplePayload());
 
-        Map<String, Object> nullWaitSeconds = new LinkedHashMap<>();
-        nullWaitSeconds.put("worker_id", "w");
-        nullWaitSeconds.put("executors", List.of("swebench_generate"));
-        nullWaitSeconds.put("wait_seconds", null);
-
         List<Map<String, Object>> invalidBodies = List.of(
                 Map.of(),
                 Map.of("executors", List.of("swebench_generate")),
                 Map.of("worker_id", "w", "executors", List.of()),
-                Map.of("worker_id", "w", "executors", List.of("unknown_executor")),
-                Map.of("worker_id", "w", "executors", List.of("swebench_generate", "swebench_generate")),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", -1),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", 61),
                 Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "wait_seconds", "30"),
-                nullWaitSeconds,
                 Map.of("worker_id", "", "executors", List.of("swebench_generate")),
-                Map.of("worker_id", "w", "executors", List.of("swebench_generate"), "unknown_field", 1),
                 Map.of("worker_id", "w", "executors", "swebench_generate")
         );
 
@@ -189,6 +180,28 @@ class TaskClaimIntegrationTest {
         }
 
         assertThat(statusOf(taskId)).as("非法请求不消耗任务").isEqualTo("pending");
+    }
+
+    @Test
+    @DisplayName("未知执行器、重复执行器与多余字段都不拒绝：匹配不到就 204，其余照常领取")
+    void harmlessCapabilityExtrasAreIgnored() {
+        String configId = createConfig("能力声明宽松");
+        String taskId = createTask(configId, examplePayload());
+
+        ResponseEntity<Map> unknown = claim(Map.of(
+                "worker_id", "w-unknown",
+                "executors", List.of("unknown_executor"),
+                "wait_seconds", 0));
+        assertThat(unknown.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(statusOf(taskId)).isEqualTo("pending");
+
+        ResponseEntity<Map> accepted = claim(Map.of(
+                "worker_id", "w-duplicate",
+                "executors", List.of("swebench_generate", "swebench_generate"),
+                "wait_seconds", 0,
+                "unknown_field", 1));
+        assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(accepted.getBody().get("task_id")).isEqualTo(taskId);
     }
 
     @Test

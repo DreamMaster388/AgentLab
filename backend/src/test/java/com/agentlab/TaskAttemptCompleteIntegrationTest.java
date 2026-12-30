@@ -203,13 +203,13 @@ class TaskAttemptCompleteIntegrationTest {
     void attemptJudgementComesBeforeResultValidation() {
         String taskId = claimedTask("worker-owner", 2, 60, "claimed", "body__case-1");
 
-        // 结果体缺 instance_id（本该 400），但 attempt 已失效：先判 410
-        ResponseEntity<Map> stale = completeWithRawResult(taskId, "worker-owner", 1, Map.of("model_patch", "x"));
+        // 结果体缺 model_patch（本该 400），但 attempt 已失效：先判 410
+        ResponseEntity<Map> stale = completeWithRawResult(taskId, "worker-owner", 1, Map.of());
         assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.GONE);
         assertThat(stale.getBody().get("detail")).isEqualTo(LEASE_LOST);
 
-        // 结果体缺 instance_id，attempt 大于当前：先判 409
-        ResponseEntity<Map> future = completeWithRawResult(taskId, "worker-owner", 3, Map.of("model_patch", "x"));
+        // 结果体缺 model_patch，attempt 大于当前：先判 409
+        ResponseEntity<Map> future = completeWithRawResult(taskId, "worker-owner", 3, Map.of());
         assertThat(future.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(future.getBody().get("detail")).isEqualTo(ATTEMPT_CONFLICT);
         assertThat(statusOf(taskId)).isEqualTo("claimed");

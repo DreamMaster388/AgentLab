@@ -114,9 +114,8 @@ class JudgeTaskAutoEnqueueIntegrationTest {
     }
 
     @Test
-    @DisplayName("判分任务建不出来（引用的数据集实例样本不全导致判分载荷校验不过）时整次提交回滚：终态与结果行都不留下")
-    void judgeCreationFailureRollsBackWholeSubmission() {
-        // 绕过创建接口直接写一条坏样本的数据集实例（创建任务时就会被载荷校验器拒掉）
+    @DisplayName("判分载荷直接取数据集实例原样内容，不再重复做字段校验")
+    void judgePayloadCopiesDatasetInstanceWithoutRevalidation() {
         String datasetId = "bad-" + UUID.randomUUID();
         TestDatasets.insertInstance(jdbcTemplate, datasetId, "gen__rollback-1",
                 "{\"instance_id\":\"gen__rollback-1\"}");
@@ -132,10 +131,11 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         ResponseEntity<Map> response = complete(taskId,
                 body("worker-gen-rollback", "ok", generateResult("gen__rollback-1", "patch")));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(statusOf(taskId)).as("终态不得落下").isEqualTo("claimed");
-        assertThat(countResults(taskId)).as("结果行不得落下").isZero();
-        assertThat(judgeRowsOf(taskId)).isEmpty();
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(statusOf(taskId)).isEqualTo("succeeded");
+        assertThat(countResults(taskId)).isEqualTo(1);
+        String judgeTaskId = String.valueOf(response.getBody().get("judge_task_id"));
+        assertThat(payloadOf(judgeTaskId)).containsOnlyKeys("instance_id", "model_patch");
     }
 
     @Test

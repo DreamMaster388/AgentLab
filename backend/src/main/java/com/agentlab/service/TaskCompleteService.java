@@ -4,6 +4,7 @@ import com.agentlab.common.ConflictException;
 import com.agentlab.common.LeaseLostException;
 import com.agentlab.common.NotFoundException;
 import com.agentlab.common.ServiceUnavailableException;
+import com.agentlab.dto.CompleteRequest;
 import com.agentlab.dto.TaskResultView;
 import com.agentlab.entity.DatasetInstance;
 import com.agentlab.entity.Task;
@@ -12,11 +13,8 @@ import com.agentlab.entity.TaskResult;
 import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
-import com.agentlab.validation.CompleteRequestValidator;
 import com.agentlab.validation.ResultValidatorRegistry;
-import com.agentlab.validation.SwebenchJudgePayloadValidator;
 import com.agentlab.validation.SwebenchJudgeResultValidator;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -65,8 +63,6 @@ public class TaskCompleteService {
 
     private final ResultValidatorRegistry resultValidatorRegistry;
 
-    private final SwebenchJudgePayloadValidator judgePayloadValidator;
-
     private final TransactionTemplate transactionTemplate;
 
     /**
@@ -94,7 +90,7 @@ public class TaskCompleteService {
      * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
      * 据此退避重试。其它异常保持原样上抛。
      */
-    public String complete(String taskId, CompleteRequestValidator.CompleteRequest request) {
+    public String complete(String taskId, CompleteRequest request) {
         Completion completion = runWithDeadlockRetry(taskId, request);
         switch (completion.outcome()) {
             case NOT_FOUND -> throw new NotFoundException("任务不存在");
@@ -108,7 +104,7 @@ public class TaskCompleteService {
         return completion.judgeTaskId();
     }
 
-    private Completion runWithDeadlockRetry(String taskId, CompleteRequestValidator.CompleteRequest request) {
+    private Completion runWithDeadlockRetry(String taskId, CompleteRequest request) {
         for (int attempt = 1; ; attempt++) {
             try {
                 return transactionTemplate.execute(status -> completeInTransaction(taskId, request));
@@ -136,7 +132,7 @@ public class TaskCompleteService {
      * 而 {@code worker_id} 不符 409「任务不属于该 worker」→ 按 {@code task.executor} 分派的结果
      * 校验器（不过抛 400，整个事务回滚）→ 首次提交落库。
      */
-    private Completion completeInTransaction(String taskId, CompleteRequestValidator.CompleteRequest request) {
+    private Completion completeInTransaction(String taskId, CompleteRequest request) {
         TaskCompleteState state = taskMapper.selectCompleteStateForUpdate(taskId);
         if (state == null) {
             return Completion.of(Outcome.NOT_FOUND);
@@ -146,8 +142,8 @@ public class TaskCompleteService {
                 case "succeeded", "failed" -> {
                     // 幂等只在 attempt 与 worker_id 都还属于这一次执行时成立：上一次尝试的
                     // worker 重发不能被当成幂等成功
-                    if (request.attempt() == state.getAttempt()
-                            && request.workerId().equals(state.getWorkerId())) {
+                    if (request.getAttempt() == state.getAttempt()
+                            && request.getWorkerId().equals(state.getWorkerId())) {
                         // 幂等重复提交不新建判分任务：回读首次建出的那个编号
                         yield new Completion(Outcome.DUPLICATE, taskMapper.selectJudgeTaskIdBySource(taskId));
                     }
@@ -161,21 +157,21 @@ public class TaskCompleteService {
             taskMapper.markExpired(taskId, Task.MAX_ATTEMPTS);
             return Completion.of(Outcome.LEASE_LOST);
         }
-        if (request.attempt() < state.getAttempt()) {
+        if (request.getAttempt() < state.getAttempt()) {
             return Completion.of(Outcome.LEASE_LOST);
         }
-        if (request.attempt() > state.getAttempt()) {
+        if (request.getAttempt() > state.getAttempt()) {
             return Completion.of(Outcome.ATTEMPT_CONFLICT);
         }
-        if (!request.workerId().equals(state.getWorkerId())) {
+        if (!request.getWorkerId().equals(state.getWorkerId())) {
             return Completion.of(Outcome.NOT_OWNED);
         }
 
         // 结果体校验按任务的执行器分派；失败抛 400 并由本事务回滚整个过程（任务状态不变、不落结果行）
-        resultValidatorRegistry.validate(toTask(taskId, state), request.status(), request.result());
+        resultValidatorRegistry.validate(state.getExecutor(), request.getStatus(), request.getResult());
 
-        String finalStatus = "ok".equals(request.status()) ? "succeeded" : "failed";
-        int affected = taskMapper.markFinished(taskId, request.workerId(), request.attempt(), finalStatus);
+        String finalStatus = "ok".equals(request.getStatus()) ? "succeeded" : "failed";
+        int affected = taskMapper.markFinished(taskId, request.getWorkerId(), request.getAttempt(), finalStatus);
         if (affected != 1) {
             // 行已被本事务锁住却没能更新，属于不应发生的情况；按失效处理比返回静默的成功安全
             log.warn("任务 {} 锁住后未能置为终态，影响行数 {}", taskId, affected);
@@ -184,7 +180,7 @@ public class TaskCompleteService {
 
         TaskResult entity = new TaskResult();
         entity.setTaskId(taskId);
-        entity.setResult(jsonTextOf(request.result()));
+        entity.setResult(jsonTextOf(request.getResult()));
         taskResultMapper.insertWithDatabaseClock(entity);
 
         // 判分任务与终态、结果行在同一个事务里：要么都落，要么都不落
@@ -209,8 +205,8 @@ public class TaskCompleteService {
      * {@code agent_config_id} 为空——判分不读配置。
      */
     private String createJudgeTaskIfNeeded(String generateTaskId, TaskCompleteState state,
-                                           CompleteRequestValidator.CompleteRequest request) {
-        if (!"ok".equals(request.status())
+                                           CompleteRequest request) {
+        if (!"ok".equals(request.getStatus())
                 || !TaskService.EXECUTOR_SWEBENCH_GENERATE.equals(state.getExecutor())) {
             return null;
         }
@@ -226,9 +222,7 @@ public class TaskCompleteService {
                             + state.getDatasetId() + ":" + state.getInstanceId());
         }
         Map<String, Object> judgePayload = new LinkedHashMap<>(instance.getData());
-        judgePayload.put("model_patch", request.result().get("model_patch").textValue());
-        // 判分载荷的入站边界与生成载荷对称：拼错了就在本事务里 400，整个提交回滚
-        judgePayloadValidator.validate(judgePayload);
+        judgePayload.put("model_patch", request.getResult().get("model_patch").textValue());
 
         Task judge = new Task();
         judge.setTaskId(UUID.randomUUID().toString());
@@ -245,30 +239,6 @@ public class TaskCompleteService {
         judge.setAttempt(0);
         taskMapper.insert(judge);
         return judge.getTaskId();
-    }
-
-    /**
-     * 把锁行快照拼成校验器要看的任务记录：只填它会读的两项（执行器与载荷），
-     * 不为了凑实体再去查一次库——这一行刚被本事务锁住，回读只会多一次往返。
-     */
-    private static Task toTask(String taskId, TaskCompleteState state) {
-        Task task = new Task();
-        task.setTaskId(taskId);
-        task.setExecutor(state.getExecutor());
-        task.setPayload(parsePayload(state.getPayload()));
-        return task;
-    }
-
-    private static Map<String, Object> parsePayload(String payload) {
-        if (payload == null) {
-            return null;
-        }
-        try {
-            return JSON.readValue(payload, new TypeReference<Map<String, Object>>() {
-            });
-        } catch (Exception ex) {
-            throw new IllegalStateException("任务载荷无法解析", ex);
-        }
     }
 
     /**

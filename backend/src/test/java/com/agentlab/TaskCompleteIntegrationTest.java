@@ -172,10 +172,6 @@ class TaskCompleteIntegrationTest {
         oldFlatBody.put("status", "ok");
         invalidBodies.add(oldFlatBody);
 
-        Map<String, Object> extraTopKey = leafBody("worker-bad", "ok");
-        extraTopKey.put("instance_id", "bad__case-1");
-        invalidBodies.add(extraTopKey);
-
         Map<String, Object> badStatus = leafBody("worker-bad", "done");
         invalidBodies.add(badStatus);
 
@@ -217,6 +213,21 @@ class TaskCompleteIntegrationTest {
 
         assertThat(taskRowOf(taskId)).isEqualTo(before);
         assertThat(countResults(taskId)).isZero();
+    }
+
+    @Test
+    @DisplayName("顶层多余字段被忽略，提交照常成功")
+    void extraTopLevelFieldsAreIgnored() {
+        String taskId = claimedTask("worker-extra", "extra-top__case-1");
+        Map<String, Object> body = okBody("worker-extra", "ok",
+                swebenchResult("extra-top__case-1", "patch", ""));
+        body.put("instance_id", "extra-top__case-1");
+
+        ResponseEntity<Map> response = complete(taskId, body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(statusOf(taskId)).isEqualTo("succeeded");
+        assertThat(countResults(taskId)).isEqualTo(1);
     }
 
     @Test

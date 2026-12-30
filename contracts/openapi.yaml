@@ -170,7 +170,7 @@ paths:
 
         - 请求体中的 `worker_id` 与 `attempt` 必须与领取任务时一致。
         - 重复提交已完成的任务、且 `attempt` 等于当前、`worker_id` 一致时返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
-        - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器。`swebench_generate` 要求 `result.instance_id` 是非空字符串且等于任务载荷中的那个，且 `status = ok` 时还要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求；`swebench_judge` 同样校验 `instance_id`，`status = ok` 时还要求 `result.resolved` 是布尔值，`status = error` 只校验 `instance_id`。两个校验器都放行未知字段。
+        - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器。`swebench_generate` 的 `status = ok` 要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求；`swebench_judge` 的 `status = ok` 要求 `result.resolved` 是布尔值，`status = error` 不要求。两个校验器都不要求 `instance_id`、不与任务载荷比对，未知字段一律放行。
         - 生成任务提交 `status: "ok"` 时，平台在同一个事务里落终态、插结果行、并创建一条 `swebench_judge` 判分任务（按任务的 `(dataset_id, instance_id)` 再读同一数据集实例解析 16 字段样本 + `result.model_patch`，`agent_config_id` 为空，`source_task_id` 指向该生成任务，并带上相同的 `dataset_id` / `instance_id`）；三件事要么全成要么全不成。完整触发范围见 `contracts/README.md`。
         - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态、插入结果行、生成任务 `ok` 时再插入判分任务。
         - 响应恒含 `judge_task_id`（无判分任务时为 `null`）：生成任务首次或幂等重复 `ok` 提交时给出判分任务编号，重复提交返回与首次相同的编号且不新建；`error`、判分任务自身完成、以及拒绝路径上该字段不出现（拒绝响应是错误体）。
