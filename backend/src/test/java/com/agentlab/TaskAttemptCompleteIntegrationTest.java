@@ -288,15 +288,7 @@ class TaskAttemptCompleteIntegrationTest {
 
     private String taskInStatus(String status) {
         return switch (status) {
-            case "pending" -> {
-                String taskId = UUID.randomUUID().toString();
-                TestDatasets.ensure(jdbcTemplate);
-                jdbcTemplate.update(
-                        "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                                + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                        taskId, newConfig());
-                yield taskId;
-            }
+            case "pending" -> TestTasks.pending(jdbcTemplate);
             case "expired" -> claimedTask("worker-owner", 1, 60, "expired", "nc__case-1");
             case "exhausted" -> claimedTask("worker-owner", 3, 60, "exhausted", "nc__case-1");
             default -> throw new IllegalArgumentException(status);
@@ -305,24 +297,13 @@ class TaskAttemptCompleteIntegrationTest {
 
     private String claimedTask(String workerId, int attempt, int leaseOffsetSeconds, String status,
                                String instanceId) {
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, ?, ?, ?, now(3), "
-                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, newConfig(), TestPayloads.generate(instanceId),
-                status, attempt, workerId, leaseOffsetSeconds);
-        return taskId;
-    }
-
-    private String newConfig() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "尝试提交-" + configId.substring(0, 8));
-        return configId;
+        return TestTasks.builder(jdbcTemplate)
+                .status(status)
+                .worker(workerId)
+                .attempt(attempt)
+                .leaseOffsetSeconds(leaseOffsetSeconds)
+                .samplePayload(instanceId)
+                .insert();
     }
 
     private String statusOf(String taskId) {

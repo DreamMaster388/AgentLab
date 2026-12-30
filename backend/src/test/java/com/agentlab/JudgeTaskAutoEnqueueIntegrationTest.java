@@ -120,18 +120,14 @@ class JudgeTaskAutoEnqueueIntegrationTest {
         String datasetId = "bad-" + UUID.randomUUID();
         TestDatasets.insertInstance(jdbcTemplate, datasetId, "gen__rollback-1",
                 "{\"instance_id\":\"gen__rollback-1\"}");
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "回滚-" + configId.substring(0, 8));
-        String taskId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?, '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, TestPayloads.generate("gen__rollback-1"), "worker-gen-rollback",
-                datasetId, "gen__rollback-1");
+        String taskId = TestTasks.builder(jdbcTemplate)
+                .config(TestConfigs.create(jdbcTemplate, "回滚"))
+                .status("claimed")
+                .worker("worker-gen-rollback")
+                .dataset(datasetId)
+                .instance("gen__rollback-1")
+                .samplePayload("gen__rollback-1")
+                .insert();
 
         ResponseEntity<Map> response = complete(taskId,
                 body("worker-gen-rollback", "ok", generateResult("gen__rollback-1", "patch")));
@@ -276,19 +272,14 @@ class JudgeTaskAutoEnqueueIntegrationTest {
 
     /** 同上，但载荷由用例指定（用于构造坏实例样本）。 */
     private String claimedGenerateTaskWithPayload(String workerId, String instanceId, String payloadJson) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "判分入队-" + configId.substring(0, 8));
-        String taskId = UUID.randomUUID().toString();
         String datasetId = TestDatasets.createDatasetFor(jdbcTemplate, parseMap(payloadJson));
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?, '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, payloadJson, workerId, datasetId, instanceId);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .status("claimed")
+                .worker(workerId)
+                .dataset(datasetId)
+                .instance(instanceId)
+                .payload(payloadJson)
+                .insert();
     }
 
     private String judgeTaskIdOf(ResponseEntity<Map> response) {

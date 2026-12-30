@@ -126,65 +126,48 @@ class ExperimentCompletionSweeperIntegrationTest {
     // ---------- helpers ----------
 
     private String newConfig() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "完成扫描-" + configId.substring(0, 8));
         TestDatasets.ensure(jdbcTemplate);
-        return configId;
+        return TestConfigs.create(jdbcTemplate, "完成扫描");
     }
 
     private String experiment(String configId, String name) {
-        String experimentId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, "
-                        + "instance_count, repetitions, status) values (?, ?, ?, ?, 1, 1, 'running')",
-                experimentId, name, configId, TestDatasets.DATASET_ID);
-        return experimentId;
+        return TestExperiments.insertExperiment(jdbcTemplate, name, configId, TestDatasets.DATASET_ID);
     }
 
     private String insertTask(String experimentId, String configId, String status, int attempt) {
-        String taskId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), ?, ?, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?, ?, 1)",
-                taskId, configId, TestPayloads.generate("sweep__case-1"), status, attempt,
-                "worker-sweep", TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId)
+                .config(configId)
+                .status(status)
+                .attempt(attempt)
+                .worker("worker-sweep")
+                .samplePayload("sweep__case-1")
+                .insert();
     }
 
     private void insertTaskWithStatus(String experimentId, String configId, String status) {
-        String taskId = UUID.randomUUID().toString();
-        if ("pending".equals(status)) {
-            jdbcTemplate.update(
-                    "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, "
-                            + "instance_id, experiment_id, repetition) "
-                            + "values (?, ?, 'swebench_generate', cast(? as json), 'pending', ?, ?, ?, 1)",
-                    taskId, configId, TestPayloads.generate("sweep__case-2"),
-                    TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
-            return;
+        TestTasks.Builder builder = TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId)
+                .config(configId)
+                .status(status)
+                .samplePayload("sweep__case-3");
+        if (!"pending".equals(status)) {
+            builder.worker("worker-sweep");
         }
-        int attempt = "expired".equals(status) ? 1 : 1;
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), ?, ?, 'worker-sweep', now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?, ?, 1)",
-                taskId, configId, TestPayloads.generate("sweep__case-3"), status, attempt,
-                TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
+        builder.insert();
     }
 
     private void insertJudgeTask(String experimentId, String generateTaskId, String status) {
-        String taskId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, ?, 'swebench_judge', cast(? as json), ?, 1, 'worker-judge', now(3), "
-                        + "date_add(now(3), interval 60 second), ?, ?, ?, 1)",
-                taskId, generateTaskId, "{\"instance_id\":\"sweep__case-1\",\"model_patch\":\"\"}", status,
-                TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
+        // 判分任务自带载荷（生成载荷 + model_patch），且状态由用例定，不走 judge() 预设
+        TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId)
+                .config(null)
+                .sourceTask(generateTaskId)
+                .executor("swebench_judge")
+                .status(status)
+                .worker("worker-judge")
+                .payload("{\"instance_id\":\"sweep__case-1\",\"model_patch\":\"\"}")
+                .insert();
     }
 
     private String statusOf(String experimentId) {

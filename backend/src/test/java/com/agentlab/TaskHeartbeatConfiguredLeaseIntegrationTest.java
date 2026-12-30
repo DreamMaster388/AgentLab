@@ -12,7 +12,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -65,19 +64,6 @@ class TaskHeartbeatConfiguredLeaseIntegrationTest {
     }
 
     private String claimedTask(String workerId) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "租约配置-" + configId.substring(0, 8));
-
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, workerId);
-        return taskId;
+        return TestTasks.claimed(jdbcTemplate, workerId, 60);
     }
 }

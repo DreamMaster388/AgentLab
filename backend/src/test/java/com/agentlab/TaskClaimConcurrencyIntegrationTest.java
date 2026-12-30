@@ -197,23 +197,15 @@ class TaskClaimConcurrencyIntegrationTest {
      * 不再承担任何排序语义。
      */
     private List<String> insertPendingTasks(int count) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "并发-" + configId.substring(0, 8));
+        String configId = TestConfigs.create(jdbcTemplate, "并发");
 
         List<String> taskIds = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            String taskId = UUID.randomUUID().toString();
-            TestDatasets.ensure(jdbcTemplate);
-            jdbcTemplate.update(
-                    "insert into task (task_id, agent_config_id, executor, payload, status, created_at, updated_at, dataset_id, instance_id, experiment_id, repetition) "
-                            + "values (?, ?, 'swebench_generate', ?, 'pending', "
-                            + "date_add(now(3), interval ? microsecond), date_add(now(3), interval ? microsecond), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                    taskId, configId,
-                    "{\"instance_id\":\"concurrent__case-" + i + "-" + taskId.substring(0, 8) + "\"}",
-                    i, i);
-            taskIds.add(taskId);
+            taskIds.add(TestTasks.builder(jdbcTemplate)
+                    .config(configId)
+                    .status("pending")
+                    .samplePayload("concurrent__case-" + i + "-" + UUID.randomUUID().toString().substring(0, 8))
+                    .insert());
         }
         return taskIds;
     }

@@ -38,13 +38,26 @@ final class TestExperiments {
      */
     static void ensureShared(JdbcTemplate jdbcTemplate) {
         TestDatasets.ensureDatasetAndInstance(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert ignore into agent_config (agent_config_id, name, description, config) "
-                        + "values (?, '测试夹具专用配置', null, '{}')", SHARED_CONFIG_ID);
+        TestConfigs.createIfAbsent(jdbcTemplate, SHARED_CONFIG_ID, "测试夹具专用配置");
         jdbcTemplate.update(
                 "insert ignore into experiment (experiment_id, name, agent_config_id, dataset_id, "
                         + "instance_count, repetitions, status) values (?, '测试夹具专用实验', ?, ?, 1, 1, 'running')",
                 SHARED_EXPERIMENT_ID, SHARED_CONFIG_ID, TestDatasets.DATASET_ID);
+    }
+
+    /**
+     * 直接写一行运行中的实验（取 1 条实例、重复 1 轮），返回实验编号。
+     *
+     * <p>给「不需要经由创建接口」的用例备一个实验归属：列值全部由本方法给定，
+     * 调用方只说明它挂在哪个配置与数据集下。
+     */
+    static String insertExperiment(JdbcTemplate jdbcTemplate, String name, String configId, String datasetId) {
+        String experimentId = java.util.UUID.randomUUID().toString();
+        jdbcTemplate.update(
+                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, "
+                        + "instance_count, repetitions, status) values (?, ?, ?, ?, 1, 1, 'running')",
+                experimentId, name, configId, datasetId);
+        return experimentId;
     }
 
     /**

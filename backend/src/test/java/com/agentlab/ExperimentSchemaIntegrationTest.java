@@ -88,11 +88,7 @@ class ExperimentSchemaIntegrationTest {
 
         String configId = createConfig();
         TestDatasets.ensure(jdbcTemplate);
-        String experimentId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, instance_count, repetitions) "
-                        + "values (?, ?, ?, ?, 1, 1)",
-                experimentId, "非法状态", configId, TestDatasets.DATASET_ID);
+        String experimentId = TestExperiments.insertExperiment(jdbcTemplate, "非法状态", configId, TestDatasets.DATASET_ID);
 
         Throwable thrown = catchThrowable(() -> jdbcTemplate.update(
                 "update experiment set status = 'pending' where experiment_id = ?", experimentId));
@@ -191,14 +187,12 @@ class ExperimentSchemaIntegrationTest {
         // 顺序校验：判分任务引用生成任务，删除时先删判分再删其余，否则撞自引用外键
         String configId = createConfig();
         TestDatasets.ensure(jdbcTemplate);
-        String experimentId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, instance_count, repetitions) "
-                        + "values (?, ?, ?, ?, 1, 1)",
-                experimentId, "清空顺序", configId, TestDatasets.DATASET_ID);
-        String generateId = UUID.randomUUID().toString();
-        insertTask(generateId, configId, experimentId, null);
-        insertTask(UUID.randomUUID().toString(), null, experimentId, generateId);
+        String experimentId = TestExperiments.insertExperiment(jdbcTemplate, "清空顺序", configId, TestDatasets.DATASET_ID);
+        String generateId = TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId).config(configId).insert();
+        TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId).config(null).sourceTask(generateId)
+                .executor("swebench_judge").insert();
 
         jdbcTemplate.update("delete from task_result");
         jdbcTemplate.update("delete from task where source_task_id is not null");
@@ -207,23 +201,8 @@ class ExperimentSchemaIntegrationTest {
         assertThat(jdbcTemplate.queryForObject("select count(*) from task", Integer.class)).isZero();
     }
 
-    private void insertTask(String taskId, String configId, String experimentId, String sourceTaskId) {
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, "
-                        + "dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, ?, ?, cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', "
-                        + "?, ?, ?, 1)",
-                taskId, configId, sourceTaskId,
-                sourceTaskId == null ? "swebench_generate" : "swebench_judge",
-                TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
-    }
-
     private String createConfig() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, config) values (?, ?, cast(? as json))",
-                configId, "实验表结构用配置", "{}");
-        return configId;
+        return TestConfigs.create(jdbcTemplate, "实验表结构用配置");
     }
 
     private Map<String, Map<String, Object>> columnsOf(String table) {

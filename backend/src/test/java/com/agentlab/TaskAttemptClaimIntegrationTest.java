@@ -282,19 +282,8 @@ class TaskAttemptClaimIntegrationTest {
     }
 
     private String createTask(String tag) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "尝试领取-" + configId.substring(0, 8));
-
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId,
-                "{\"instance_id\":\"attempt__" + tag + "-" + taskId.substring(0, 8) + "\"}");
-        return taskId;
+        return TestTasks.pending(jdbcTemplate,
+                "attempt__" + tag + "-" + UUID.randomUUID().toString().substring(0, 8));
     }
 
     private String statusOf(String taskId) {

@@ -146,16 +146,6 @@ class TaskClaimLongPollingIntegrationTest {
 
     /** 直接落库造一条可领任务：本用例只关心领取行为，走管理端接口只会引入无关依赖。 */
     private String createTaskWithConfig() {
-        String configId = java.util.UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "长轮询-" + configId.substring(0, 8));
-
-        String taskId = java.util.UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) values (?, ?, 'swebench_generate', ?, 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, "{\"instance_id\":\"poll__case-" + taskId.substring(0, 8) + "\"}");
-        return taskId;
+        return TestTasks.pending(jdbcTemplate, "poll__case-" + java.util.UUID.randomUUID().toString().substring(0, 8));
     }
 }

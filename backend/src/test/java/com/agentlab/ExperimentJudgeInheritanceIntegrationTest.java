@@ -127,14 +127,10 @@ class ExperimentJudgeInheritanceIntegrationTest {
 
     private String datasetWithInstances(String prefix, int count) {
         String datasetId = prefix + "-" + Long.toHexString(System.nanoTime());
-        jdbcTemplate.update(
-                "insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                datasetId, "继承测试数据集", "rev-test", count);
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "继承测试数据集", "rev-test", count);
         for (int i = 1; i <= count; i++) {
             String instanceId = prefix + "__case-" + i;
-            jdbcTemplate.update(
-                    "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                    datasetId + ":" + instanceId, datasetId, instanceId, TestPayloads.generate(instanceId));
+            TestDatasets.addInstance(jdbcTemplate, datasetId, instanceId, TestPayloads.generate(instanceId));
         }
         return datasetId;
     }

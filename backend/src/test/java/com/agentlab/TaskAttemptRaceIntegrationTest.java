@@ -285,21 +285,13 @@ class TaskAttemptRaceIntegrationTest {
 
     private String claimedTask(String workerId, int attempt, int leaseOffsetSeconds, String status,
                                String instanceId) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "尝试并发-" + configId.substring(0, 8));
-
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, ?, ?, ?, now(3), "
-                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, TestPayloads.generate(instanceId),
-                status, attempt, workerId, leaseOffsetSeconds);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .status(status)
+                .worker(workerId)
+                .attempt(attempt)
+                .leaseOffsetSeconds(leaseOffsetSeconds)
+                .samplePayload(instanceId)
+                .insert();
     }
 
     private String statusOf(String taskId) {

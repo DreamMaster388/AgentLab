@@ -202,26 +202,20 @@ class JudgeTaskLifecycleIntegrationTest {
 
     /** 造一条已完成的生成任务并顺手建出它的判分任务（pending），返回生成任务编号。 */
     private String completedGenerateTaskWithJudge(String instanceId) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "判分生命周期-" + configId.substring(0, 8));
-        String generateId = UUID.randomUUID().toString();
         String payload = generatePayload(instanceId);
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), 'succeeded', 1, "
-                        + "'worker-gen', now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                generateId, configId, payload);
+        String generateId = TestTasks.builder(jdbcTemplate)
+                .status("succeeded")
+                .worker("worker-gen")
+                .payload(payload)
+                .insert();
         String judgePayload = payload.substring(0, payload.length() - 1)
                 + ",\"model_patch\":\"" + MODEL_PATCH.replace("\\", "\\\\").replace("\n", "\\n") + "\"}";
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, ?, 'swebench_judge', cast(? as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                UUID.randomUUID().toString(), generateId, judgePayload);
+        TestTasks.builder(jdbcTemplate)
+                .config(null)
+                .sourceTask(generateId)
+                .executor("swebench_judge")
+                .payload(judgePayload)
+                .insert();
         return generateId;
     }
 

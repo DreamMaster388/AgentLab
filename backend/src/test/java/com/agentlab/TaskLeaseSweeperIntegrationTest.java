@@ -9,7 +9,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -132,34 +131,10 @@ class TaskLeaseSweeperIntegrationTest {
     }
 
     private String claimedTask(String workerId, int leaseOffsetSeconds, int attempt) {
-        String configId = config();
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'claimed', ?, ?, now(3), "
-                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, attempt, workerId, leaseOffsetSeconds);
-        return taskId;
+        return TestTasks.claimed(jdbcTemplate, workerId, leaseOffsetSeconds, attempt);
     }
 
     private String pendingTask() {
-        String configId = config();
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId);
-        return taskId;
-    }
-
-    private String config() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "扫描-" + configId.substring(0, 8));
-        return configId;
+        return TestTasks.pending(jdbcTemplate);
     }
 }

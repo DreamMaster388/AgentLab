@@ -155,19 +155,12 @@ class GenerateModelPatchGateIntegrationTest {
     }
 
     private String claimedTask(String workerId, String instanceId, String executor) {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "补丁门禁-" + configId.substring(0, 8));
-
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, ?, ?, 'claimed', 1, ?, now(3), date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, executor, TestPayloads.generate(instanceId), workerId);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .status("claimed")
+                .executor(executor)
+                .worker(workerId)
+                .samplePayload(instanceId)
+                .insert();
     }
 
     private String statusOf(String taskId) {

@@ -156,27 +156,10 @@ class TaskResultSchemaIntegrationTest {
 
     /** 造一条已 succeeded 的任务，用来挂结果行（pending 行不允许有结果，会挡住别的测试清理）。 */
     private String finishedTask() {
-        String taskId = pendingTask();
-        jdbcTemplate.update(
-                "update task set status = 'claimed', attempt = 1, worker_id = 'w-res', claimed_at = now(3), "
-                        + "lease_expires_at = date_add(now(3), interval 60 second) where task_id = ?",
-                taskId);
-        jdbcTemplate.update("update task set status = 'succeeded' where task_id = ?", taskId);
-        return taskId;
+        return TestTasks.succeeded(jdbcTemplate, "w-res", 60, 1);
     }
 
     private String pendingTask() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "结果表结构-" + configId.substring(0, 8));
-
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{}' as json), 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId);
-        return taskId;
+        return TestTasks.pending(jdbcTemplate);
     }
 }

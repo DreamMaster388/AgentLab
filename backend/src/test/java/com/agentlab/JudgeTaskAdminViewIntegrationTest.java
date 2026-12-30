@@ -126,12 +126,6 @@ class JudgeTaskAdminViewIntegrationTest {
     }
 
     private String insertJudgeTask(String sourceTaskId) {
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"astropy__astropy-12907\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, sourceTaskId);
-        return taskId;
+        return TestTasks.judge(jdbcTemplate, sourceTaskId);
     }
 }
