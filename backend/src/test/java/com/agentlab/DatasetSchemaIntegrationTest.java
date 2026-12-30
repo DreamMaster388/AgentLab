@@ -111,22 +111,13 @@ class DatasetSchemaIntegrationTest {
     @DisplayName("主键拼法保证同一数据集实例唯一，不同数据集可重复同一实例编号")
     void primaryKeyPrefixAllowsSameInstanceIdAcrossDatasets() {
         String suffix = Long.toHexString(System.nanoTime());
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                "pk-a-" + suffix, "A", "rev", 1);
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                "pk-b-" + suffix, "B", "rev", 1);
+        TestDatasets.insertDataset(jdbcTemplate, "pk-a-" + suffix, "A", "rev", 1);
+        TestDatasets.insertDataset(jdbcTemplate, "pk-b-" + suffix, "B", "rev", 1);
 
-        jdbcTemplate.update("insert into dataset_instance (id, dataset_id, instance_id, data) "
-                        + "values (?, ?, ?, cast('{}' as json))",
-                "pk-a-" + suffix + ":x__y-1", "pk-a-" + suffix, "x__y-1");
-        jdbcTemplate.update("insert into dataset_instance (id, dataset_id, instance_id, data) "
-                        + "values (?, ?, ?, cast('{}' as json))",
-                "pk-b-" + suffix + ":x__y-1", "pk-b-" + suffix, "x__y-1");
+        TestDatasets.addInstance(jdbcTemplate, "pk-a-" + suffix, "x__y-1", "{}");
+        TestDatasets.addInstance(jdbcTemplate, "pk-b-" + suffix, "x__y-1", "{}");
 
-        assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) "
-                        + "values (?, ?, ?, cast('{}' as json))",
-                "pk-a-" + suffix + ":x__y-1", "pk-a-" + suffix, "x__y-1"))
+        assertThatThrownBy(() -> TestDatasets.addInstance(jdbcTemplate, "pk-a-" + suffix, "x__y-1", "{}"))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
@@ -135,18 +126,13 @@ class DatasetSchemaIntegrationTest {
     void foreignKeyRestrictsDeleteAndRejectsUnknownDataset() {
         String suffix = Long.toHexString(System.nanoTime());
         String datasetId = "fk-" + suffix;
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                datasetId, "FK", "rev", 1);
-        jdbcTemplate.update("insert into dataset_instance (id, dataset_id, instance_id, data) "
-                        + "values (?, ?, ?, cast('{}' as json))",
-                datasetId + ":x__y-1", datasetId, "x__y-1");
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "FK", "rev", 1);
+        TestDatasets.addInstance(jdbcTemplate, datasetId, "x__y-1", "{}");
 
         assertThatThrownBy(() -> jdbcTemplate.update("delete from dataset where id = ?", datasetId))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
-        assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast('{}' as json))",
-                "ghost-" + suffix + ":x__y-1", "ghost-" + suffix, "x__y-1"))
+        assertThatThrownBy(() -> TestDatasets.addInstance(jdbcTemplate, "ghost-" + suffix, "x__y-1", "{}"))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
@@ -158,8 +144,8 @@ class DatasetSchemaIntegrationTest {
                 new Object[]{"neg-" + suffix, "N", "rev", -1},
                 new Object[]{"blankname-" + suffix, "", "rev", 0},
                 new Object[]{"blankrev-" + suffix, "N", "", 0})) {
-            assertThatThrownBy(() -> jdbcTemplate.update(
-                    "insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)", args))
+            assertThatThrownBy(() -> TestDatasets.insertDataset(jdbcTemplate,
+                    (String) args[0], (String) args[1], (String) args[2], (int) args[3]))
                     .as("非法数据集行 %s", List.of(args))
                     .isInstanceOf(org.springframework.dao.DataAccessException.class);
         }

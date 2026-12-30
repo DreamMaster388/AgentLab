@@ -203,33 +203,15 @@ class AdminTaskResultIntegrationTest {
         return result;
     }
 
-    private String newConfig() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "结果查询-" + configId.substring(0, 8));
-        return configId;
-    }
-
     private String pendingTask() {
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"admin__case-0\"}' as json), 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, newConfig());
-        return taskId;
+        return TestTasks.pending(jdbcTemplate);
     }
 
     private String claimedTask(String workerId, String instanceId) {
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval 60 second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, newConfig(), TestPayloads.generate(instanceId), workerId);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .status("claimed")
+                .worker(workerId)
+                .samplePayload(instanceId)
+                .insert();
     }
 }

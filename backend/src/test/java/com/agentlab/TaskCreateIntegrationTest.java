@@ -107,11 +107,8 @@ class TaskCreateIntegrationTest {
 
     private void createInstance(String datasetId, String instanceId, Map<String, Object> data) {
         TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                datasetId, "数据集 " + datasetId, "rev-test", 1);
-        jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                datasetId + ":" + instanceId, datasetId, instanceId, jsonOf(data));
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "数据集 " + datasetId, "rev-test", 1);
+        TestDatasets.addInstance(jdbcTemplate, datasetId, instanceId, jsonOf(data));
     }
 
     private ResponseEntity<Map> getTask(String taskId) {

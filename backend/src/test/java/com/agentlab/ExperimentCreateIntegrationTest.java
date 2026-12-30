@@ -185,15 +185,10 @@ class ExperimentCreateIntegrationTest {
     @DisplayName("载荷校验失败时整条实验与任务都不落库")
     void invalidInstancePayloadRollsBackWholeExperiment() {
         String datasetId = "exp-badpayload-" + Long.toHexString(System.nanoTime());
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                datasetId, "坏样本数据集", "rev-test", 2);
-        jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                datasetId + ":bad-1", datasetId, "bad-1", TestPayloads.generate("bad__case-1"));
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "坏样本数据集", "rev-test", 2);
+        TestDatasets.addInstance(jdbcTemplate, datasetId, "bad-1", TestPayloads.generate("bad__case-1"));
         // 第二条塞进未知字段，生成载荷校验器必拒
-        jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                datasetId + ":bad-2", datasetId, "bad-2",
+        TestDatasets.addInstance(jdbcTemplate, datasetId, "bad-2",
                 "{\"instance_id\":\"bad__case-2\",\"patch\":\"leak\"}");
         String configId = createConfig("回滚用配置");
 
@@ -246,15 +241,10 @@ class ExperimentCreateIntegrationTest {
     /** 建数据集与若干条实例：实例编号形如 {@code <prefix>__case-<n>}，data 与编号一致。 */
     private String datasetWithInstanceNumbers(String prefix, List<Integer> numbers) {
         String datasetId = prefix + "-" + Long.toHexString(System.nanoTime());
-        jdbcTemplate.update(
-                "insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                datasetId, "测试数据集 " + prefix, "rev-test", numbers.size());
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "测试数据集 " + prefix, "rev-test", numbers.size());
         for (int n : numbers) {
             String instanceId = prefix + "__case-" + n;
-            jdbcTemplate.update(
-                    "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                    datasetId + ":" + instanceId, datasetId, instanceId,
-                    TestPayloads.generate(instanceId));
+            TestDatasets.addInstance(jdbcTemplate, datasetId, instanceId, TestPayloads.generate(instanceId));
         }
         return datasetId;
     }

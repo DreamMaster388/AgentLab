@@ -294,6 +294,18 @@ complete 请求体里的 `result` 子对象，承载执行器产出的全部字�
 
 避免使用：重试轮次（与 `attempt` 的重试混淆）、试验次数、run（口头说法）。
 
+## 夹具（test fixture）
+
+测试里为造出前置数据而共用的构造代码（`TestDatasets` / `TestExperiments` / `TestConfigs` / `TestTasks`），区别于被测生产代码。夹具直接写 JDBC，不复用生产的实体与 mapper：夹具要能造出生产路径造不出来的行（任意状态、已过期的租约、故意违规的取值），而这些行一旦经过生产代码就会被校验与默认值改写。夹具集中在单点列清单上，`task` / `agent_config` / `dataset_instance` / `experiment` 加列时只改夹具一处。
+
+避免使用：辅助方法、mock 数据、utils。
+
+## 任务构造器（task builder）
+
+测试里造 `task` 行（含按状态派生列值的预设：`pending` / `claimed` / `finished` / `exhausted` / `judge`）的唯一入口，即 `TestTasks`。显式设过的列一律优先，按状态派生的默认值只补没设过的列；故意违规的用例用列级覆盖（含显式置空）或 raw 入口（完整 SQL 文本 + 参数）。调用方传 `instance_id` 即得到同形的 16 字段载荷，不需要自己拼 payload。
+
+避免使用：task helper、工厂。
+
 ## 本轮范围（this round）
 
 本轮交付 **引入实验层级：实验表 + 任务归属实验与重复轮次**。

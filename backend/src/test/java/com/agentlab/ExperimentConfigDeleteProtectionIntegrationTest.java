@@ -78,14 +78,8 @@ class ExperimentConfigDeleteProtectionIntegrationTest {
         String configId = newConfig("数据集外键");
         TestDatasets.ensure(jdbcTemplate);
         String datasetId = "fk-ds-" + Long.toHexString(System.nanoTime());
-        jdbcTemplate.update(
-                "insert into dataset (id, name, revision, instance_count) values (?, ?, ?, 1)",
-                datasetId, "外键测试数据集", "rev-test");
-        String experimentId = java.util.UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, "
-                        + "instance_count, repetitions, status) values (?, ?, ?, ?, 1, 1, 'running')",
-                experimentId, "数据集外键", configId, datasetId);
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "外键测试数据集", "rev-test", 1);
+        TestExperiments.insertExperiment(jdbcTemplate, "数据集外键", configId, datasetId);
 
         assertThat(
                 org.assertj.core.api.Assertions.catchThrowable(() -> jdbcTemplate.update(
@@ -109,21 +103,15 @@ class ExperimentConfigDeleteProtectionIntegrationTest {
 
     private String insertExperiment(String configId) {
         TestDatasets.ensure(jdbcTemplate);
-        String experimentId = java.util.UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into experiment (experiment_id, name, agent_config_id, dataset_id, "
-                        + "instance_count, repetitions, status) values (?, ?, ?, ?, 1, 1, 'running')",
-                experimentId, "删除保护测试实验", configId, TestDatasets.DATASET_ID);
-        return experimentId;
+        return TestExperiments.insertExperiment(jdbcTemplate, "删除保护测试实验", configId, TestDatasets.DATASET_ID);
     }
 
     private void insertGenerateTask(String experimentId, String configId) {
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, "
-                        + "instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast(? as json), 'pending', ?, ?, ?, 1)",
-                java.util.UUID.randomUUID().toString(), configId, TestPayloads.generate("prot__case-1"),
-                TestDatasets.DATASET_ID, TestDatasets.INSTANCE_ID, experimentId);
+        TestTasks.builder(jdbcTemplate)
+                .experiment(experimentId)
+                .config(configId)
+                .samplePayload("prot__case-1")
+                .insert();
     }
 
     private ResponseEntity<Map> delete(String configId) {

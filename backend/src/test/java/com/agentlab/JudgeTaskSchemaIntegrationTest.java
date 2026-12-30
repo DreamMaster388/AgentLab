@@ -97,20 +97,18 @@ class JudgeTaskSchemaIntegrationTest {
     void executorAndSourceTaskIdAreCoupled() {
         String generateId = insertGenerateTask();
 
-        TestDatasets.ensure(jdbcTemplate);
-        assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, null, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                UUID.randomUUID().toString()))
+        assertThatThrownBy(() -> TestTasks.builder(jdbcTemplate)
+                .executor("swebench_judge")
+                .sourceTask(null)
+                .insert())
                 .as("判分任务缺来源应被拒绝")
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("chk_task_source_task");
 
-        TestDatasets.ensure(jdbcTemplate);
-        assertThatThrownBy(() -> jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                UUID.randomUUID().toString(), generateId))
+        assertThatThrownBy(() -> TestTasks.builder(jdbcTemplate)
+                .executor("swebench_generate")
+                .sourceTask(generateId)
+                .insert())
                 .as("生成任务带来源应被拒绝")
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("chk_task_source_task");
@@ -140,26 +138,14 @@ class JudgeTaskSchemaIntegrationTest {
 
     /** 造一条带配置引用的生成任务行（直接 SQL，避免依赖创建接口的载荷校验）。 */
     private String insertGenerateTask() {
-        String configId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "溯源-" + configId.substring(0, 8));
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId);
-        return taskId;
+        return TestTasks.builder(jdbcTemplate)
+                .config(TestConfigs.create(jdbcTemplate, "溯源"))
+                .payload("{\"instance_id\":\"a__b-1\"}")
+                .insert();
     }
 
     private void insertJudgeTask(String sourceTaskId) {
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, source_task_id, executor, payload, status, attempt, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, null, ?, 'swebench_judge', cast('{\"instance_id\":\"a__b-1\"}' as json), 'pending', 0, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                UUID.randomUUID().toString(), sourceTaskId);
+        TestTasks.judge(jdbcTemplate, sourceTaskId);
     }
 
     private Map<String, Map<String, Object>> columnsOf(String table) {

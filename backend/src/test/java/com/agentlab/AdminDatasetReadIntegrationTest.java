@@ -155,16 +155,13 @@ class AdminDatasetReadIntegrationTest {
     // ---------- helpers ----------
 
     private void createDataset(String id, String name, String revision, int count) {
-        jdbcTemplate.update("insert into dataset (id, name, revision, instance_count) values (?, ?, ?, ?)",
-                id, name, revision, count);
+        TestDatasets.insertDataset(jdbcTemplate, id, name, revision, count);
     }
 
     private void createInstance(String datasetId, String instanceId) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("instance_id", instanceId);
-        jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, ?)",
-                datasetId + ":" + instanceId, datasetId, instanceId, jsonOf(data));
+        TestDatasets.addInstance(jdbcTemplate, datasetId, instanceId, jsonOf(data));
     }
 
     private static String jsonOf(Map<String, Object> map) {

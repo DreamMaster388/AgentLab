@@ -167,35 +167,16 @@ class TaskCompleteGuardsIntegrationTest {
     }
 
     private String pendingTask(String instanceId) {
-        String configId = newConfig();
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, 'pending', 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, TestPayloads.generate(instanceId));
-        return taskId;
+        return TestTasks.pending(jdbcTemplate, instanceId);
     }
 
     private String claimedTask(String workerId, String instanceId, int leaseOffsetSeconds) {
-        String configId = newConfig();
-        String taskId = UUID.randomUUID().toString();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, status, attempt, "
-                        + "worker_id, claimed_at, lease_expires_at, dataset_id, instance_id, experiment_id, repetition) "
-                        + "values (?, ?, 'swebench_generate', ?, 'claimed', 1, ?, now(3), "
-                        + "date_add(now(3), interval ? second), 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                taskId, configId, TestPayloads.generate(instanceId), workerId, leaseOffsetSeconds);
-        return taskId;
-    }
-
-    private String newConfig() {
-        String configId = UUID.randomUUID().toString();
-        jdbcTemplate.update(
-                "insert into agent_config (agent_config_id, name, description, config) values (?, ?, null, '{}')",
-                configId, "完成校验-" + configId.substring(0, 8));
-        return configId;
+        return TestTasks.builder(jdbcTemplate)
+                .status("claimed")
+                .worker(workerId)
+                .leaseOffsetSeconds(leaseOffsetSeconds)
+                .samplePayload(instanceId)
+                .insert();
     }
 
     private String statusOf(String taskId) {

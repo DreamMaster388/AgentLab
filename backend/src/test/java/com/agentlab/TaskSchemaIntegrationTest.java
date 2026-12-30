@@ -161,10 +161,7 @@ class TaskSchemaIntegrationTest {
     @DisplayName("被任务引用的配置无法用直接 SQL 删除，说明外键兜底生效")
     void directSqlDeleteOfReferencedConfigFails() {
         String configId = createConfig();
-        TestDatasets.ensure(jdbcTemplate);
-        jdbcTemplate.update(
-                "insert into task (task_id, agent_config_id, executor, payload, dataset_id, instance_id, experiment_id, repetition) values (?, ?, ?, ?, 'test-ds', 'test-inst', '" + TestExperiments.SHARED_EXPERIMENT_ID + "', 1)",
-                UUID.randomUUID().toString(), configId, "swebench_generate", "{\"instance_id\":\"a__b-1\"}");
+        TestTasks.builder(jdbcTemplate).config(configId).insert();
 
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "delete from agent_config where agent_config_id = ?", configId))

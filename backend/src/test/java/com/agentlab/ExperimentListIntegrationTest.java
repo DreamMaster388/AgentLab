@@ -120,14 +120,9 @@ class ExperimentListIntegrationTest {
 
     private String createExperiment(String name) {
         String datasetId = "lst-" + Long.toHexString(System.nanoTime());
-        jdbcTemplate.update(
-                "insert into dataset (id, name, revision, instance_count) values (?, ?, ?, 1)",
-                datasetId, "列表测试数据集", "rev-test");
+        TestDatasets.insertDataset(jdbcTemplate, datasetId, "列表测试数据集", "rev-test", 1);
         String instanceId = "lst__case-1";
-        jdbcTemplate.update(
-                "insert into dataset_instance (id, dataset_id, instance_id, data) values (?, ?, ?, cast(? as json))",
-                datasetId + ":" + instanceId, datasetId, instanceId,
-                TestPayloads.generate(instanceId));
+        TestDatasets.addInstance(jdbcTemplate, datasetId, instanceId, TestPayloads.generate(instanceId));
 
         Map<String, Object> configBody = new LinkedHashMap<>();
         configBody.put("name", "列表用配置-" + name);
