@@ -56,6 +56,14 @@ worker 用 `POST /api/tasks/claim` 上报能力、从可领取队列里取走一
 
 避免使用：轮询扫描（会与过期回收的周期扫描器混淆）、等待队列。
 
+## 死锁重试（deadlock retry）
+
+平台在数据库事务执行层对 MySQL 死锁（`SQLException` 错误码 1213）的有界重做：每次尝试开一个新事务，沿异常 cause 链找到 1213 且未达上限（总共最多尝试 3 次、无退避）就重做事务体；耗尽或其它数据库访问异常（`DataAccessException` / `TransactionException`）统一翻译成 503 `ServiceUnavailableException`，其它异常原样上抛。实现集中在 `com.agentlab.transaction.DeadlockRetryTemplate`；调用方给出事务体、操作描述（用于日志）与 503 文案。业务判定（`Outcome` → 404 / 409 / 410 / 400）不属于死锁重试，留在各 service。
+
+死锁重试与 worker 收到 503 后的退避重试、任务被重新领取生成新 `attempt` 是三件事。
+
+避免使用：数据库重试、事务重试（都过泛，读不出只针对死锁）、重试次数（会与 `attempt` 混淆）。
+
 ## 任务状态（task status）
 
 `task.status` 的取值：`pending` / `claimed` / `expired` / `succeeded` / `failed` / `exhausted`，与 `contracts/openapi.yaml` 的任务生命周期一致。

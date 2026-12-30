@@ -1,19 +1,15 @@
 package com.agentlab.service;
 
-import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.config.ClaimProperties;
 import com.agentlab.entity.Task;
 import com.agentlab.mapper.TaskMapper;
+import com.agentlab.transaction.DeadlockRetryTemplate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,18 +49,9 @@ public class TaskClaimService {
     private static final String KEY_ATTEMPT = "attempt";
     private static final String KEY_LEASE_SECONDS = "lease_seconds";
 
-    /**
-     * 死锁重试次数上限。
-     *
-     * <p>领取会改 {@code status}，而 {@code status} 是队列索引的首列，并发事务在同一条索引
-     * 前缀上各自插入/删除索引项，MySQL 偶发判定为死锁并回滚其中一个事务（实测 20 轮 8 线程里
-     * 出现约一轮）。死锁是瞬态且预期内的，重试一次即可，不该让 worker 看到 503。
-     */
-    private static final int MAX_DEADLOCK_RETRIES = 3;
-
     private final TaskMapper taskMapper;
 
-    private final TransactionTemplate transactionTemplate;
+    private final DeadlockRetryTemplate deadlockRetryTemplate;
 
     private final ClaimProperties claimProperties;
 
@@ -72,10 +59,10 @@ public class TaskClaimService {
      * 领取一条任务，按 {@code waitSeconds} 挂起重试；最终仍无任务返回 {@code null}，
      * 由控制器翻译成 204。
      *
-     * <p>数据库访问异常（含开启/提交事务阶段取不到连接、超时抛出的
-     * {@link TransactionException}）统一翻译成 {@link ServiceUnavailableException}：
-     * 对本接口而言「取不到连接」与「查询超时」都是「现在不行、稍后可能行」，worker 据此
-     * 退避重试；其它异常保持原样上抛，不伪装成可重试。
+     * <p>数据库访问异常（含开启/提交事务阶段取不到连接、超时与死锁重试耗尽）由
+     * {@link DeadlockRetryTemplate} 统一翻译成 503「任务队列不可用」：对本接口而言
+     * 「取不到连接」与「查询超时」都是「现在不行、稍后可能行」，worker 据此退避重试；
+     * 其它异常保持原样上抛，不伪装成可重试。
      */
     public Map<String, Object> claim(String workerId, List<String> executors, BigDecimal waitSeconds) {
         long deadline = System.nanoTime() + toNanos(waitSeconds);
@@ -103,37 +90,9 @@ public class TaskClaimService {
 
     /** 一次领取尝试；没有可领任务返回 {@code null}。 */
     private Map<String, Object> tryClaimOnce(String workerId, List<String> executors) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return transactionTemplate.execute(status -> claimInTransaction(workerId, executors));
-            } catch (DataAccessException | TransactionException ex) {
-                if (isDeadlock(ex)) {
-                    // 死锁意味着本事务被整体回滚，重做一遍是安全的：没有副作用需要撤销
-                    if (attempt >= MAX_DEADLOCK_RETRIES) {
-                        log.warn("领取任务连续 {} 次遇到死锁，放弃本次尝试", attempt);
-                        throw new ServiceUnavailableException("任务队列不可用");
-                    }
-                    log.debug("领取任务遇到死锁，第 {} 次重试", attempt);
-                    continue;
-                }
-                log.warn("领取任务时数据库不可用: {}", ex.getMessage());
-                throw new ServiceUnavailableException("任务队列不可用");
-            }
-        }
-    }
-
-    /**
-     * 识别死锁。Spring 对 MySQL 的死锁（错误码 1213）会抛
-     * {@link DeadlockLoserDataAccessException} 或 {@link CannotAcquireLockException}，
-     * 取决于出错发生在语句还是提交阶段，因此按错误码判断而不是按异常类型。
-     */
-    private static boolean isDeadlock(Throwable ex) {
-        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sqlException && sqlException.getErrorCode() == 1213) {
-                return true;
-            }
-        }
-        return false;
+        return deadlockRetryTemplate.execute(
+                "领取任务", "任务队列不可用",
+                status -> claimInTransaction(workerId, executors));
     }
 
     /**

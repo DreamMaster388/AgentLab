@@ -3,19 +3,14 @@ package com.agentlab.service;
 import com.agentlab.common.ConflictException;
 import com.agentlab.common.LeaseLostException;
 import com.agentlab.common.NotFoundException;
-import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.config.ClaimProperties;
 import com.agentlab.entity.Task;
 import com.agentlab.entity.TaskLeaseState;
 import com.agentlab.mapper.TaskMapper;
+import com.agentlab.transaction.DeadlockRetryTemplate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.support.TransactionTemplate;
-
-import java.sql.SQLException;
 
 /**
  * 任务续租（{@code POST /api/tasks/{task_id}/heartbeat}）。
@@ -36,12 +31,9 @@ import java.sql.SQLException;
 @RequiredArgsConstructor
 public class TaskHeartbeatService {
 
-    /** 死锁重试次数上限，与领取一致：死锁是瞬态，重试比让 worker 看到 503 好。 */
-    private static final int MAX_DEADLOCK_RETRIES = 3;
-
     private final TaskMapper taskMapper;
 
-    private final TransactionTemplate transactionTemplate;
+    private final DeadlockRetryTemplate deadlockRetryTemplate;
 
     private final ClaimProperties claimProperties;
 
@@ -67,12 +59,14 @@ public class TaskHeartbeatService {
     /**
      * 续租一条任务，返回授予的租约时长（秒）。
      *
-     * <p>数据库访问异常（含取不到连接、超时与死锁重试耗尽）统一翻译成
-     * {@link ServiceUnavailableException}：对 worker 而言这是「现在不行、稍后可能行」，
-     * 心跳线程据此退避重试而不是当成致命错误。其它异常保持原样上抛。
+     * <p>数据库访问异常（含取不到连接、超时与死锁重试耗尽）由
+     * {@link DeadlockRetryTemplate} 统一翻译成 503「任务队列不可用」：对 worker 而言这是
+     * 「现在不行、稍后可能行」，心跳线程据此退避重试而不是当成致命错误。其它异常保持原样上抛。
      */
     public int renew(String taskId, String workerId, int attempt) {
-        Outcome outcome = runWithDeadlockRetry(taskId, workerId, attempt);
+        Outcome outcome = deadlockRetryTemplate.execute(
+                "任务 " + taskId + " 续租", "任务队列不可用",
+                status -> renewInTransaction(taskId, workerId, attempt));
         if (outcome.leaseLost()) {
             throw new LeaseLostException("任务租约已失效");
         }
@@ -80,25 +74,6 @@ public class TaskHeartbeatService {
             throw new ConflictException("执行编号冲突");
         }
         return outcome.leaseSeconds();
-    }
-
-    private Outcome runWithDeadlockRetry(String taskId, String workerId, int attempt) {
-        for (int tried = 1; ; tried++) {
-            try {
-                return transactionTemplate.execute(status -> renewInTransaction(taskId, workerId, attempt));
-            } catch (DataAccessException | TransactionException ex) {
-                if (isDeadlock(ex)) {
-                    if (tried >= MAX_DEADLOCK_RETRIES) {
-                        log.warn("任务 {} 续租连续 {} 次遇到死锁，放弃本次尝试", taskId, tried);
-                        throw new ServiceUnavailableException("任务队列不可用");
-                    }
-                    log.debug("任务 {} 续租遇到死锁，第 {} 次重试", taskId, tried);
-                    continue;
-                }
-                log.warn("任务 {} 续租时数据库不可用: {}", taskId, ex.getMessage());
-                throw new ServiceUnavailableException("任务队列不可用");
-            }
-        }
     }
 
     /**
@@ -145,14 +120,5 @@ public class TaskHeartbeatService {
             return Outcome.lost();
         }
         return Outcome.renewed(leaseSeconds);
-    }
-
-    private static boolean isDeadlock(Throwable ex) {
-        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sqlException && sqlException.getErrorCode() == 1213) {
-                return true;
-            }
-        }
-        return false;
     }
 }
