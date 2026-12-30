@@ -5,6 +5,7 @@ import com.agentlab.dto.CreateExperimentRequest;
 import com.agentlab.dto.ExperimentView;
 import com.agentlab.dto.PageResult;
 import com.agentlab.service.ExperimentService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,7 +30,7 @@ public class AdminExperimentController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResult<ExperimentView> create(@RequestBody CreateExperimentRequest request) {
+    public ApiResult<ExperimentView> create(@Valid @RequestBody CreateExperimentRequest request) {
         return ApiResult.ok(experimentService.create(request));
     }
 

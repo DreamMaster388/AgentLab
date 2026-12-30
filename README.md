@@ -49,7 +49,7 @@ backend/src/main/java/com/agentlab
 ├── dto/
 ├── entity/
 ├── mapper/
-├── validation/                   # 手写请求体校验器（SWE-bench 载荷）
+├── validation/                   # 结果校验器（按执行器只校验业务必需字段）
 └── service/
 backend/src/main/resources
 ├── application.yaml              # 数据源、Flyway、MyBatis-Plus、Actuator 配置
@@ -241,7 +241,7 @@ backend
 任务接口的请求体与响应形状：
 
 - 任务只能由实验展开：`POST /api/admin/tasks` 已下线，没有单独建任务的入口。`POST /api/admin/experiments` 只认 `name`、`description`、`agent_config_id`、`dataset_id`、`instance_count`、`repetitions` 六个字段，其余不受理并宽松忽略；`name` / `agent_config_id` / `dataset_id` 缺失或空白、`instance_count < 1`、`repetitions < 1` 返回 400 包装体；配置不存在返回 404「agent 配置不存在」，数据集不存在返回 404「数据集不存在」；`instance_count` 超过 `dataset_instance` 实际条数返回 400（不看 `dataset.instance_count`）。没有草稿态、也没有单独的发布接口，创建即 `running` 并一次性展开 N×R 条 `swebench_generate` 任务。
-- 载荷由平台从 `dataset_instance.data` 解析（16 字段原始样本，剔除金标 `patch`），不接收调用方手写的载荷。生成载荷与判分载荷各由严格校验器把关（生成 16 字段；判分 16 字段 + `model_patch`，`model_patch` 是字符串、允许空串），不合规返回 400 包装体。
+- 载荷由平台从 `dataset_instance.data` 原样复制，不接收调用方手写的载荷，也不在创建实验时重复做字段级校验或裁剪；`dataset_instance.data` 的形状由导入脚本负责（按 16 字段白名单落库并剔除金标 `patch`）。判分载荷是同一份 `data` 加上 `model_patch`。
 - 列表项含 `task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
 - 实验展开只产出生成任务：`executor` 固定 `swebench_generate`、`status` 固定 `pending`、`attempt` 为 0，`agent_config_id` 必填；判分任务不预建，生成任务 `ok` 时自动入队并继承同一对 `experiment_id` / `repetition`。
 - `repetition` 是「同一实例的第几轮独立任务」（创建时定下、永不改写），与 `attempt`（同一条任务被领取几次的重试计数）是两列两回事；两个字段都不进 worker 协议，任务信封字段集不变。
@@ -257,18 +257,18 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | POST | `/api/tasks/{task_id}/heartbeat` | 续租，请求体 `{worker_id, attempt}`；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属冲突或执行编号冲突 409，租约失效 410，数据库不可用 503 |
 | POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, attempt, status, result}`；命中 200 返回 `{accepted, judge_task_id}`（`judge_task_id` 恒出现，无判分任务时为 `null`），协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属冲突或执行编号冲突 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
 
-complete 的请求体顶层只有 `worker_id`、`attempt`、`status`、`result` 四个协议键（多键或缺键 400）：`worker_id` 非空字符串、上限 128 字符；`attempt` 是整数且至少 1；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
+complete 的请求体顶层需要 `worker_id`、`attempt`、`status`、`result` 四个协议键，缺键或类型不对 400，多余字段忽略：`worker_id` 非空字符串、上限 128 字符；`attempt` 是整数且至少 1；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
 
-结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。校验接口带 `status` 入参（`ok` / `error`），因为「`ok` 才要求某字段」这类规则只能看着它判；校验器不改 `status`、不碰归属与终态。两个实现：`swebench_generate` 要求 `result.instance_id` 是非空字符串且等于 `task.payload.instance_id`，且 `ok` 还要求 `result.model_patch` 是字符串（允许空串），`error` 不要求；`swebench_judge` 同样校验 `instance_id`，且 `ok` 还要求 `result.resolved` 是布尔值，`error` 只校验 `instance_id`。两个实现都放行未知字段。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务、且 `attempt` 等于当前、`worker_id` 一致的重复提交 200 短路，不跑校验器、不改库；上一次尝试的 worker 重发同一份结果一律 410。结果校验器只作用于 complete 入站，与任务创建侧的载荷校验是两条路。
+结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。校验接口带 `status` 入参（`ok` / `error`），因为「`ok` 才要求某字段」这类规则只能看着它判；校验器不改 `status`、不碰归属与终态。只保留业务真正依赖的两个要求：`swebench_generate` 的 `ok` 要求 `result.model_patch` 是字符串（允许空串，判分任务靠它组装输入），`error` 不要求；`swebench_judge` 的 `ok` 要求 `result.resolved` 是布尔值，`error` 不要求。两个实现都不要求 `instance_id`、不与任务载荷比对、放行未知字段。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务、且 `attempt` 等于当前、`worker_id` 一致的重复提交 200 短路，不跑校验器、不改库；上一次尝试的 worker 重发同一份结果一律 410。
 
 生成任务提交 `ok` 时，判分任务在同一个 complete 事务里创建（`task 行 + task_result 行 + 判分任务行` 要么全成要么全不成）：`executor = swebench_judge`、`pending`、`attempt = 0`、归属三列全空、`agent_config_id` 为空、`source_task_id` 指向该生成任务，并按任务的 `(dataset_id, instance_id)` 再读一次同一数据集实例解析 16 字段样本加上 `result.model_patch` 作为载荷；判分任务同样带上 `dataset_id` 与 `instance_id`。触发范围：`ok`（含空字符串补丁）建；`ok` 但 `model_patch` 缺失或不是字符串则 400 且整次提交回滚；`error`、租约过期、旧 `attempt`、重复提交（不新建也不覆盖，响应给出首次那个 `judge_task_id`）、判分任务自身完成都不建。判分任务是独立的一行任务，有自己的 `attempt`、租约、worker 归属与结果，走同一套 claim / heartbeat / complete；一个生成任务至多一个判分任务（`UNIQUE(source_task_id)`），数据库另有 CHECK 卡死「`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`」与自引用外键 `ON DELETE RESTRICT`。
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
-领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`），严格校验：缺字段、空或非法的执行器、重复执行器、`wait_seconds` 越出 0～60、未知字段都返回 400，不夹紧也不忽略。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，六个键：`task_id`、`agent_config_id`、`executor`、`payload`、`attempt`、`lease_seconds`（`attempt` 是本次领取授予的编号，尝试上限不下发）。判分任务的信封与生成任务同形，但 `agent_config_id` 为 `null`（键仍出现）；`source_task_id` 不进信封。每个 `payload` 的形状按 `executor` 区分。
+领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`）。只要求识别调用方并让查询可用：`worker_id` 非空字符串、`executors` 是非空字符串数组、`wait_seconds` 是 0～60 的数字，否则 400；未知字段、未知执行器和重复执行器都不拒绝（匹配不到就返回 204）。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，六个键：`task_id`、`agent_config_id`、`executor`、`payload`、`attempt`、`lease_seconds`（`attempt` 是本次领取授予的编号，尝试上限不下发）。判分任务的信封与生成任务同形，但 `agent_config_id` 为 `null`（键仍出现）；`source_task_id` 不进信封。每个 `payload` 的形状按 `executor` 区分。
 
 并发领取用 `FOR UPDATE SKIP LOCKED` 跳过被别的事务锁住的行，因此同一条任务最多被分配一次；可领取队列是 `status IN ('pending', 'expired')`，**不定序**（没有 `ORDER BY`，队列索引是 `(status, executor)`，执行计划仍是 `Using index`）。每次领取把 `attempt` 加一：`pending → claimed` 得 1，`expired → claimed` 得 2 或 3；重领覆盖 `worker_id` / `claimed_at` / `lease_expires_at`，旧那次尝试的归属不留档，也不按 `worker_id` 回避（同一个 worker 可以重领自己上次那条）。租约默认 60 秒，可用 `agentlab.claim.lease-seconds` 调整，`claimed_at` 与 `lease_expires_at` 由数据库时钟计算，`lease_seconds` 本身不落库。
 
-心跳的请求体是 `{"worker_id": ..., "attempt": ...}`，同样严格校验：缺字段、`worker_id` 非字符串/空串/超长、`attempt` 非整数/小于 1、未知字段都返回 400。命中时把 `lease_expires_at` 重置为「此刻 + `lease_seconds`」，`claimed_at` 保持首次领取时刻，续租次数与总时长都不设上限；响应只有 `{"lease_seconds": ...}` 一个键，取当下的配置值。
+心跳的请求体是 `{"worker_id": ..., "attempt": ...}`：缺字段、`worker_id` 非字符串/空串/超长、`attempt` 非整数/小于 1 返回 400，多余字段忽略。命中时把 `lease_expires_at` 重置为「此刻 + `lease_seconds`」，`claimed_at` 保持首次领取时刻，续租次数与总时长都不设上限；响应只有 `{"lease_seconds": ...}` 一个键，取当下的配置值。
 
 心跳与提交共用同一套判定顺序：**过期优先于归属，`attempt` 优先于归属**。
 
@@ -337,4 +337,3 @@ docker compose down -v
 ```
 
 > 本机若有 MySQL 占用 8080/3306，先用 `.env` 改 `APP_PORT`，或使用 `APP_PORT=18080 docker compose up -d --wait`。
-

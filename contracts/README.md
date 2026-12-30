@@ -41,7 +41,7 @@
 - `source_task_id` 是平台内部溯源字段，**不进信封**；它只出现在管理端任务视图与数据库里（判分任务指向来源生成任务，生成任务为空）。
 - `status` 只有一处来源，就在 complete 请求体顶层；`ok` 落任务终态 `succeeded`、`error` 落 `failed`。
 - `attempt` 是「这次执行是否仍是任务主人」的唯一凭据：claim 的信封下发它，heartbeat / complete 必须原样回传。任务每次被领取就把 `attempt` 加一，上限 3；请求 `attempt` 小于当前一律 410（旧执行，结果必须丢弃），大于当前一律 409「执行编号冲突」。
-- 执行器产出的字段全部收在 complete 请求体的 `result` 子对象里。平台不列举、不校验、不裁剪其中的键：协议层只要求 `result` 是 JSON 对象，具体字段由该任务执行器的「结果校验器」决定——`swebench_generate` 要求 `result.instance_id` 非空且等于任务载荷里的那个，`status = ok` 还要求 `result.model_patch` 是字符串（可为空串）；`swebench_judge` 同样校验 `instance_id`，`status = ok` 还要求 `result.resolved` 是布尔值。两个校验器都放行未知字段。结果落库时原样存入 `result` 列（数据库 JSON 类型，读回时键顺序与空白可能被规范化）。
+- 执行器产出的字段全部收在 complete 请求体的 `result` 子对象里。平台不列举、不裁剪其中的键：协议层只要求 `result` 是 JSON 对象，业务必需字段由该任务执行器的「结果校验器」决定——`swebench_generate` 的 `status = ok` 要求 `result.model_patch` 是字符串（可为空串）；`swebench_judge` 的 `status = ok` 要求 `result.resolved` 是布尔值。两个校验器都不要求 `instance_id`，也不与任务载荷比对，未知字段一律放行。结果落库时原样存入 `result` 列（数据库 JSON 类型，读回时键顺序与空白可能被规范化）。
 - 信封与内部 `task.source_task_id` 的关系：判分任务的载荷是按任务的 `(dataset_id, instance_id)` 再读同一数据集实例解析的 16 字段原始样本加上 `model_patch`，`source_task_id` 指向它的来源生成任务；一个生成任务至多一个判分任务。
 - 时间不进协议，租约与等待时长一律用秒数。
 

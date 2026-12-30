@@ -33,7 +33,7 @@
     },
     "result": {
       "type": "object",
-      "description": "执行器产出的结果体。平台不列举、不校验、不裁剪其中的键，落库与回显都原样进行；它必须是 JSON 对象，空对象在协议层放行，内容由该任务执行器的结果校验器决定：`swebench_generate` 要求 `instance_id` 非空且等于任务载荷里的那个，`status = ok` 还要求 `model_patch` 是字符串（可为空串）；`swebench_judge` 同样校验 `instance_id`，`status = ok` 还要求 `resolved` 是布尔值。",
+      "description": "执行器产出的结果体。平台不列举、不裁剪其中的键，落库与回显都原样进行；它必须是 JSON 对象，空对象在协议层放行，业务必需字段由该任务执行器的结果校验器决定：`swebench_generate` 的 `status = ok` 要求 `model_patch` 是字符串（可为空串）；`swebench_judge` 的 `status = ok` 要求 `resolved` 是布尔值。两个校验器都不要求 `instance_id`，未知字段一律放行。",
       "additionalProperties": true
     }
   }

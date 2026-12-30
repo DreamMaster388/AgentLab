@@ -1,6 +1,6 @@
 # 0012 数据集实例表与写入时解析载荷快照
 
-- 状态：已接受（2026-12-17）
+- 状态：已接受（2026-12-17）；"后端载荷校验器与契约共用形状"已由 ADR 0014 放宽，导入时剔除 gold `patch` 与快照重读仍有效
 
 平台引入 `dataset` 与 `dataset_instance` 两张表，`dataset_instance.data` 存**剔除 gold `patch` 后的完整原始样本（16 字段）**，作为生成与判分共用的同一份载荷底本；生成任务创建与判分任务入队时各读一次 `dataset_instance` 解析 `data` 写进 `task.payload`，claim **不回查**数据集表，complete 只在生成任务 `ok` 自动入队判分任务时回查一次。`task` 以 `dataset_id` + `instance_id` 两列记住实例。
 

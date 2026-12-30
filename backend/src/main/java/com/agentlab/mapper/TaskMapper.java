@@ -174,8 +174,7 @@ public interface TaskMapper extends BaseMapper<Task> {
      *
      * <p>{@code lease_expired} 由数据库时钟比较得出，不在应用侧用读出的时间戳再算一次。
      * {@code attempt} 参与判定：请求里的 {@code attempt} 与它不等时，归属、租约与结果体
-     * 校验都不必再看。{@code executor} 用来挑选结果校验器；{@code payload} 原样带出给
-     * 校验器读，不在 SQL 里预先掏出某一个键——那是校验器自己的事。
+     * 校验都不必再看。{@code executor} 用来挑选结果校验器。
      */
     @Select("""
             SELECT status,
@@ -186,7 +185,6 @@ public interface TaskMapper extends BaseMapper<Task> {
                    instance_id,
                    experiment_id,
                    repetition,
-                   payload,
                    (lease_expires_at IS NOT NULL AND lease_expires_at <= NOW(3)) AS lease_expired
               FROM task
              WHERE task_id = #{taskId}

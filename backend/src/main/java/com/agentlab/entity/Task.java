@@ -13,9 +13,8 @@ import java.util.Map;
 /**
  * 任务记录，对应 {@code task} 表的一行。
  *
- * <p>{@code payload} 是整份 SWE-bench 实例载荷，入库前已由
- * {@code SwebenchPayloadValidator} 严格校验，因此这里不再校验，
- * 只负责 JSON 列与 Map 之间的转换（表上需开启 {@code autoResultMap}）。
+ * <p>{@code payload} 是整份 SWE-bench 实例载荷，原样存 JSON；这里不校验，只负责 JSON 列
+ * 与 Map 之间的转换（表上需开启 {@code autoResultMap}）。
  *
  * <p>{@code attempt} 是「这条任务已经被领取了几次」的计数器：创建时 0，每次 claim 加一，
  * 上界硬编码为 {@link #MAX_ATTEMPTS}（与 V7 的 CHECK 一致，不做配置项：做成配置项就会

@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 04 判分任务可被领取与提交：只有声明判分执行器的 worker 领得到；信封里配置编号为
  * {@code null}、不含来源编号、载荷含 {@code model_patch}；判分结果校验
- * （{@code instance_id} 恒校验，{@code ok} 还要求 {@code resolved} 是布尔值）。
+ * （只要求 {@code ok} 的 {@code resolved} 是布尔值；{@code instance_id} 不是必填项）。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
@@ -83,13 +83,11 @@ class JudgeTaskLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("判分 ok 提交（instance_id 一致 + resolved 为布尔）落 succeeded 并入库")
+    @DisplayName("判分 ok 提交（resolved 为布尔）落 succeeded 并入库")
     void judgeOkSubmissionStoresResult() {
         String judgeId = judgedTask("life__ok-1", "worker-judge-ok");
 
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("instance_id", "life__ok-1");
-        result.put("resolved", true);
+        Map<String, Object> result = Map.of("resolved", true);
         ResponseEntity<Map> response = complete(judgeId, body("worker-judge-ok", "ok", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -102,10 +100,10 @@ class JudgeTaskLifecycleIntegrationTest {
     @DisplayName("判分 ok 但 resolved 缺失 / null / 非布尔 → 400，任务与结果表都不动")
     void judgeOkWithoutBooleanResolvedReturns400() {
         for (String rawResult : List.of(
-                "{\"instance_id\":\"life__bad-1\"}",
-                "{\"instance_id\":\"life__bad-1\",\"resolved\":null}",
-                "{\"instance_id\":\"life__bad-1\",\"resolved\":\"true\"}",
-                "{\"instance_id\":\"life__bad-1\",\"resolved\":1}")) {
+                "{}",
+                "{\"resolved\":null}",
+                "{\"resolved\":\"true\"}",
+                "{\"resolved\":1}")) {
             String judgeId = judgedTask("life__bad-1", "worker-judge-bad");
 
             ResponseEntity<Map> response = completeWithRawResult(judgeId, "worker-judge-bad", "ok", rawResult);
@@ -118,37 +116,16 @@ class JudgeTaskLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("判分 error 提交不要求 resolved，只校验 instance_id：落 failed 并入库")
-    void judgeErrorSubmissionNeedsOnlyInstanceId() {
+    @DisplayName("判分 error 提交不要求 resolved：落 failed 并入库")
+    void judgeErrorSubmissionDoesNotRequireResolved() {
         String judgeId = judgedTask("life__err-1", "worker-judge-err");
 
         ResponseEntity<Map> response = complete(judgeId,
-                body("worker-judge-err", "error", Map.of("instance_id", "life__err-1", "error", "harness failed")));
+                body("worker-judge-err", "error", Map.of("error", "harness failed")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(statusOf(judgeId)).isEqualTo("failed");
         assertThat(countResults(judgeId)).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("判分结果（ok 与 error）缺 instance_id / 非字符串 / 空串 / 与载荷不一致 → 400")
-    void judgeResultInstanceIdIsAlwaysChecked() {
-        for (String status : List.of("ok", "error")) {
-            for (String rawResult : List.of(
-                    "{\"resolved\":true}",
-                    "{\"instance_id\":9,\"resolved\":true}",
-                    "{\"instance_id\":\"\",\"resolved\":true}",
-                    "{\"instance_id\":\"other__case-9\",\"resolved\":true}")) {
-                String judgeId = judgedTask("life__rule-1", "worker-judge-rule");
-
-                ResponseEntity<Map> response = completeWithRawResult(judgeId, "worker-judge-rule", status, rawResult);
-
-                assertThat(response.getStatusCode()).as("status=%s result=%s", status, rawResult)
-                        .isEqualTo(HttpStatus.BAD_REQUEST);
-                assertThat(statusOf(judgeId)).isEqualTo("claimed");
-                assertThat(countResults(judgeId)).isZero();
-            }
-        }
     }
 
     @Test

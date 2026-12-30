@@ -20,7 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 02 生成提交的补丁门禁：{@code status = ok} 要求 {@code result.model_patch} 是字符串
  * （允许空串），缺失 / null / 数字 / 对象一律 400 且任务与结果表都不动；
- * {@code status = error} 不要求 {@code model_patch}。
+ * {@code status = error} 不要求 {@code model_patch}。结果里的 {@code instance_id} 不再是
+ * 必填项，也不与任务载荷比对——任务归属已经由 {@code task_id} 本身确定。
  *
  * <p>期望值来自规格字面量：状态码、库里状态与行数。
  */
@@ -93,8 +94,8 @@ class GenerateModelPatchGateIntegrationTest {
     }
 
     @Test
-    @DisplayName("instance_id 的既有校验不变：缺失 / 非字符串 / 空串 / 与载荷不符仍 400")
-    void instanceIdRulesUnchanged() {
+    @DisplayName("instance_id 不是必填项：缺失或与任务载荷不一致都放行")
+    void instanceIdIsNotRequiredOrChecked() {
         for (String rawResult : List.of(
                 "{\"model_patch\":\"p\"}",
                 "{\"instance_id\":1,\"model_patch\":\"p\"}",
@@ -104,9 +105,9 @@ class GenerateModelPatchGateIntegrationTest {
 
             ResponseEntity<Map> response = completeWithRawResult(taskId, "worker-id-rule", "ok", rawResult);
 
-            assertThat(response.getStatusCode()).as("result=%s", rawResult).isEqualTo(HttpStatus.BAD_REQUEST);
-            assertThat(statusOf(taskId)).isEqualTo("claimed");
-            assertThat(countResults(taskId)).isZero();
+            assertThat(response.getStatusCode()).as("result=%s", rawResult).isEqualTo(HttpStatus.OK);
+            assertThat(statusOf(taskId)).isEqualTo("succeeded");
+            assertThat(countResults(taskId)).isEqualTo(1);
         }
     }
 

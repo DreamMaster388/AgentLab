@@ -15,15 +15,12 @@ import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.DatasetMapper;
 import com.agentlab.mapper.ExperimentMapper;
 import com.agentlab.mapper.TaskMapper;
-import com.agentlab.validation.SwebenchPayloadValidator;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -58,8 +55,6 @@ public class ExperimentService {
 
     private final DatasetInstanceMapper datasetInstanceMapper;
 
-    private final SwebenchPayloadValidator payloadValidator;
-
     /**
      * 创建实验并在同一事务里展开 N×R 条生成任务，返回实验视图。
      *
@@ -69,12 +64,6 @@ public class ExperimentService {
      */
     @Transactional
     public ExperimentView create(CreateExperimentRequest request) {
-        requireText(request.getName(), "name");
-        requireText(request.getAgentConfigId(), "agent_config_id");
-        requireText(request.getDatasetId(), "dataset_id");
-        requirePositive(request.getInstanceCount(), "instance_count");
-        requirePositive(request.getRepetitions(), "repetitions");
-
         AgentConfig config = agentConfigMapper.selectById(request.getAgentConfigId());
         if (config == null) {
             throw new NotFoundException("agent 配置不存在");
@@ -98,15 +87,6 @@ public class ExperimentService {
             throw new BadRequestException("instance_count 超过数据集可用实例数量");
         }
 
-        // 先校验全部实例的载荷，再开始写：校验失败时连实验行都不必插
-        List<Map<String, Object>> payloads = new ArrayList<>(instances.size());
-        for (DatasetInstance instance : instances) {
-            Map<String, Object> payload = instance.getData() == null
-                    ? null : new LinkedHashMap<>(instance.getData());
-            payloadValidator.validate(payload);
-            payloads.add(payload);
-        }
-
         Experiment experiment = new Experiment();
         experiment.setExperimentId(UUID.randomUUID().toString());
         experiment.setName(request.getName());
@@ -120,7 +100,6 @@ public class ExperimentService {
 
         for (int index = 0; index < instances.size(); index++) {
             DatasetInstance instance = instances.get(index);
-            Map<String, Object> payload = payloads.get(index);
             for (int repetition = 1; repetition <= repetitions; repetition++) {
                 Task task = new Task();
                 task.setTaskId(UUID.randomUUID().toString());
@@ -130,7 +109,7 @@ public class ExperimentService {
                 task.setExperimentId(experiment.getExperimentId());
                 task.setRepetition(repetition);
                 task.setExecutor(TaskService.EXECUTOR_SWEBENCH_GENERATE);
-                task.setPayload(payload);
+                task.setPayload(instance.getData());
                 task.setStatus(TaskService.STATUS_PENDING);
                 task.setAttempt(0);
                 taskMapper.insert(task);
@@ -165,18 +144,4 @@ public class ExperimentService {
                 .eq(Experiment::getAgentConfigId, agentConfigId));
     }
 
-    private static void requireText(String value, String field) {
-        if (value == null || value.isBlank()) {
-            throw new BadRequestException(field + " 必填");
-        }
-    }
-
-    private static void requirePositive(Integer value, String field) {
-        if (value == null) {
-            throw new BadRequestException(field + " 必填");
-        }
-        if (value < 1) {
-            throw new BadRequestException(field + " 必须大于等于 1");
-        }
-    }
 }

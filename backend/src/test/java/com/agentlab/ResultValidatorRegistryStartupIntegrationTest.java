@@ -42,11 +42,8 @@ class ResultValidatorRegistryStartupIntegrationTest {
     void missingValidatorIsPlatformDefect() {
         ResultValidatorRegistry registry = new ResultValidatorRegistry(
                 java.util.List.of(validator("swebench_generate")));
-        com.agentlab.entity.Task task = new com.agentlab.entity.Task();
-        task.setExecutor("swebench_unimplemented");
-
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        registry.validate(task, "ok", com.fasterxml.jackson.databind.node.JsonNodeFactory
+                        registry.validate("swebench_unimplemented", "ok", com.fasterxml.jackson.databind.node.JsonNodeFactory
                                 .instance.objectNode()))
                 .isInstanceOf(IllegalStateException.class);
     }
@@ -59,7 +56,7 @@ class ResultValidatorRegistryStartupIntegrationTest {
             }
 
             @Override
-            public void validate(com.agentlab.entity.Task task, String status, JsonNode result) {
+            public void validate(String status, JsonNode result) {
                 // 装配规则与校验内容无关
             }
         };

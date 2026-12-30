@@ -182,23 +182,26 @@ class ExperimentCreateIntegrationTest {
     }
 
     @Test
-    @DisplayName("载荷校验失败时整条实验与任务都不落库")
-    void invalidInstancePayloadRollsBackWholeExperiment() {
+    @DisplayName("数据集实例载荷原样展开，创建实验时不再重复做字段校验")
+    void instancePayloadIsCopiedWithoutRevalidation() {
         String datasetId = "exp-badpayload-" + Long.toHexString(System.nanoTime());
         TestDatasets.insertDataset(jdbcTemplate, datasetId, "坏样本数据集", "rev-test", 2);
         TestDatasets.addInstance(jdbcTemplate, datasetId, "bad-1", TestPayloads.generate("bad__case-1"));
-        // 第二条塞进未知字段，生成载荷校验器必拒
         TestDatasets.addInstance(jdbcTemplate, datasetId, "bad-2",
                 "{\"instance_id\":\"bad__case-2\",\"patch\":\"leak\"}");
         String configId = createConfig("回滚用配置");
 
         ResponseEntity<Map> response = post(body("回滚", null, configId, datasetId, 2, 2));
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(jdbcTemplate.queryForObject(
-                "select count(*) from experiment where agent_config_id = ?", Integer.class, configId)).isZero();
+                "select count(*) from experiment where agent_config_id = ?", Integer.class, configId)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
-                "select count(*) from task where agent_config_id = ?", Integer.class, configId)).isZero();
+                "select count(*) from task where agent_config_id = ?", Integer.class, configId)).isEqualTo(4);
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "select payload from task where agent_config_id = ? and instance_id = ? limit 1",
+                configId, "bad-2");
+        assertThat(parse(String.valueOf(row.get("payload"))).get("patch")).isEqualTo("leak");
     }
 
     @Test
