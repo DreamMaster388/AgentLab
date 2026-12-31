@@ -155,17 +155,6 @@ public interface TaskMapper extends BaseMapper<Task> {
     int expireOverdueLeases(@Param("maxAttempts") int maxAttempts);
 
     /**
-     * 按来源生成任务查判分任务编号：一个生成任务至多一个判分任务（{@code UNIQUE(source_task_id)}），
-     * 幂等重复提交与首次提交返回同一个编号。
-     */
-    @Select("""
-            SELECT task_id
-              FROM task
-             WHERE source_task_id = #{sourceTaskId}
-            """)
-    String selectJudgeTaskIdBySource(@Param("sourceTaskId") String sourceTaskId);
-
-    /**
      * 锁住一行并读出完成判定所需的快照。
      *
      * <p>判定与「改状态 + 插入结果」必须在同一个事务里、并且锁住同一行：否则「读到仍是
@@ -181,10 +170,6 @@ public interface TaskMapper extends BaseMapper<Task> {
                    worker_id,
                    attempt,
                    executor,
-                   dataset_id,
-                   instance_id,
-                   experiment_id,
-                   repetition,
                    (lease_expires_at IS NOT NULL AND lease_expires_at <= NOW(3)) AS lease_expired
               FROM task
              WHERE task_id = #{taskId}

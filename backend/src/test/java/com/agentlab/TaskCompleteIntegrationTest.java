@@ -53,7 +53,7 @@ class TaskCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, okBody("worker-own", "ok", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(response.getBody().get("accepted")).isEqualTo(true);
 
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
@@ -107,7 +107,7 @@ class TaskCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, okBody("worker-fail", "error", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
 
         assertThat(statusOf(taskId)).isEqualTo("failed");
         JsonNode stored = jsonOf(resultRowOf(taskId));
@@ -115,6 +115,25 @@ class TaskCompleteIntegrationTest {
         assertThat(stored.get("model_patch").textValue()).isEqualTo("");
         assertThat(stored.get("steps").intValue()).isZero();
         assertThat(stored.get("tokens").longValue()).isZero();
+    }
+
+    @Test
+    @DisplayName("生成任务提交成功或失败都不自动创建判分任务")
+    void completionDoesNotCreateJudgeTask() {
+        for (String status : List.of("ok", "error")) {
+            String taskId = claimedTask("worker-nojudge-" + status, "nojudge__case-1");
+            Map<String, Object> result = swebenchResult("nojudge__case-1", "patch", "");
+            if ("error".equals(status)) {
+                result.put("model_patch", "");
+            }
+
+            ResponseEntity<Map> response = complete(taskId, okBody("worker-nojudge-" + status, status, result));
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody()).containsOnlyKeys("accepted");
+            assertThat(jdbcTemplate.queryForObject(
+                    "select count(*) from task where source_task_id = ?", Integer.class, taskId)).isZero();
+        }
     }
 
     @Test

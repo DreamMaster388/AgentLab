@@ -9,20 +9,19 @@ import com.agentlab.entity.AgentConfig;
 import com.agentlab.entity.Dataset;
 import com.agentlab.entity.DatasetInstance;
 import com.agentlab.entity.Experiment;
-import com.agentlab.entity.Task;
 import com.agentlab.mapper.AgentConfigMapper;
 import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.DatasetMapper;
 import com.agentlab.mapper.ExperimentMapper;
-import com.agentlab.mapper.TaskMapper;
+import com.agentlab.validation.SwebenchGenerateResultValidator;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -32,8 +31,7 @@ import java.util.UUID;
  * 全部生成任务，状态直接落 {@code running}。展开规则：取该数据集 {@code instance_id}
  * 升序的前 N 条实例，每条展 R 条 {@code swebench_generate} 任务，轮次 1..R。
  *
- * <p>判分任务不在创建时预建，仍由生成任务提交 {@code ok} 时自动入队（并继承同一对
- * {@code experiment_id} / {@code repetition}）。
+ * <p>展开出的任务经通用任务提交接口落库。
  */
 @Service
 @RequiredArgsConstructor
@@ -47,7 +45,7 @@ public class ExperimentService {
 
     private final ExperimentMapper experimentMapper;
 
-    private final TaskMapper taskMapper;
+    private final TaskEnqueueService taskEnqueueService;
 
     private final AgentConfigMapper agentConfigMapper;
 
@@ -98,23 +96,21 @@ public class ExperimentService {
         experiment.setStatus(Experiment.STATUS_RUNNING);
         experimentMapper.insert(experiment);
 
-        for (int index = 0; index < instances.size(); index++) {
-            DatasetInstance instance = instances.get(index);
+        List<TaskEnqueue> enqueues = new ArrayList<>();
+        for (DatasetInstance instance : instances) {
             for (int repetition = 1; repetition <= repetitions; repetition++) {
-                Task task = new Task();
-                task.setTaskId(UUID.randomUUID().toString());
-                task.setAgentConfigId(request.getAgentConfigId());
-                task.setDatasetId(request.getDatasetId());
-                task.setInstanceId(instance.getInstanceId());
-                task.setExperimentId(experiment.getExperimentId());
-                task.setRepetition(repetition);
-                task.setExecutor(TaskService.EXECUTOR_SWEBENCH_GENERATE);
-                task.setPayload(instance.getData());
-                task.setStatus(TaskService.STATUS_PENDING);
-                task.setAttempt(0);
-                taskMapper.insert(task);
+                enqueues.add(TaskEnqueue.builder()
+                        .experimentId(experiment.getExperimentId())
+                        .repetition(repetition)
+                        .agentConfigId(request.getAgentConfigId())
+                        .datasetId(request.getDatasetId())
+                        .instanceId(instance.getInstanceId())
+                        .executor(SwebenchGenerateResultValidator.EXECUTOR)
+                        .payload(instance.getData())
+                        .build());
             }
         }
+        taskEnqueueService.enqueueAll(enqueues);
 
         // 时间戳由数据库默认值生成，回读一次才能拿到真实值
         return ExperimentView.from(experimentMapper.selectById(experiment.getExperimentId()));

@@ -43,7 +43,7 @@ public class Task {
     /** 数据集内的实例编号：与 {@code datasetId} 一起定位 {@code dataset_instance} 的一行。 */
     private String instanceId;
 
-    /** 所属实验编号：任务只能由实验展开产生，因此恒非空；判分任务继承来源生成任务的值。 */
+    /** 所属实验编号：任务只能经实验产生（实验展开生成或按实验触发判分），因此恒非空；判分任务继承来源生成任务的值。 */
     private String experimentId;
 
     /**

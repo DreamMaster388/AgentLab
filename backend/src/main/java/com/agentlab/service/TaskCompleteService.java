@@ -6,27 +6,19 @@ import com.agentlab.common.NotFoundException;
 import com.agentlab.common.ServiceUnavailableException;
 import com.agentlab.dto.CompleteRequest;
 import com.agentlab.dto.TaskResultView;
-import com.agentlab.entity.DatasetInstance;
 import com.agentlab.entity.Task;
 import com.agentlab.entity.TaskCompleteState;
 import com.agentlab.entity.TaskResult;
-import com.agentlab.mapper.DatasetInstanceMapper;
 import com.agentlab.mapper.TaskMapper;
 import com.agentlab.mapper.TaskResultMapper;
 import com.agentlab.transaction.DeadlockRetryTemplate;
 import com.agentlab.validation.ResultValidatorRegistry;
-import com.agentlab.validation.SwebenchJudgeResultValidator;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
-
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.UUID;
 
 /**
  * 任务完成（{@code POST /api/tasks/{task_id}/complete}）。
@@ -38,7 +30,8 @@ import java.util.UUID;
  * <p>时间全部取自数据库时钟：{@code lease_expired} 与 {@code completed_at} 都由 SQL 计算，
  * 应用与数据库时钟不一致时不会得出两个结论。
  *
- * <p>平台不解释结果体的内容：{@code result} 原样入库。
+ * <p>平台不解释结果体的内容：{@code result} 原样入库。判分等业务后续动作不属于本事务：
+ * 本服务只负责通用任务的结果回传。
  *
  * <p>{@code attempt} 是「这次提交属于哪一次领取」的唯一凭据：只有当前 {@code attempt} 的
  * 合法持有者能首次提交，已失效的 {@code attempt} 永远 410。
@@ -54,8 +47,6 @@ public class TaskCompleteService {
 
     private final TaskResultMapper taskResultMapper;
 
-    private final DatasetInstanceMapper datasetInstanceMapper;
-
     private final ResultValidatorRegistry resultValidatorRegistry;
 
     private final DeadlockRetryTemplate deadlockRetryTemplate;
@@ -68,13 +59,10 @@ public class TaskCompleteService {
         CREATED, DUPLICATE, NOT_FOUND, LEASE_LOST, NOT_OWNED, ATTEMPT_CONFLICT
     }
 
-    /**
-     * 一次事务的结论：判定结果加上要给 worker 的判分任务编号。
-     * {@code judgeTaskId} 只有在「生成任务首次或幂等 ok 提交」时非空，其余一律 {@code null}。
-     */
-    private record Completion(Outcome outcome, String judgeTaskId) {
+    /** 一次事务的判定结论。 */
+    private record Completion(Outcome outcome) {
         private static Completion of(Outcome outcome) {
-            return new Completion(outcome, null);
+            return new Completion(outcome);
         }
     }
 
@@ -85,7 +73,7 @@ public class TaskCompleteService {
      * {@link DeadlockRetryTemplate} 统一翻译成 {@link ServiceUnavailableException}：对 worker
      * 而言这是「现在不行、稍后可能行」，据此退避重试。其它异常保持原样上抛。
      */
-    public String complete(String taskId, CompleteRequest request) {
+    public void complete(String taskId, CompleteRequest request) {
         Completion completion = deadlockRetryTemplate.execute(
                 "任务 " + taskId + " 提交结果", "任务队列不可用",
                 status -> completeInTransaction(taskId, request));
@@ -98,7 +86,6 @@ public class TaskCompleteService {
                 // CREATED 与 DUPLICATE 都是 200：重复提交不覆盖第一次结果
             }
         }
-        return completion.judgeTaskId();
     }
 
     /**
@@ -122,8 +109,7 @@ public class TaskCompleteService {
                     // worker 重发不能被当成幂等成功
                     if (request.getAttempt() == state.getAttempt()
                             && request.getWorkerId().equals(state.getWorkerId())) {
-                        // 幂等重复提交不新建判分任务：回读首次建出的那个编号
-                        yield new Completion(Outcome.DUPLICATE, taskMapper.selectJudgeTaskIdBySource(taskId));
+                        yield Completion.of(Outcome.DUPLICATE);
                     }
                     yield Completion.of(Outcome.LEASE_LOST);
                 }
@@ -161,62 +147,7 @@ public class TaskCompleteService {
         entity.setResult(jsonTextOf(request.getResult()));
         taskResultMapper.insertWithDatabaseClock(entity);
 
-        // 判分任务与终态、结果行在同一个事务里：要么都落，要么都不落
-        String judgeTaskId = createJudgeTaskIfNeeded(taskId, state, request);
-        return new Completion(Outcome.CREATED, judgeTaskId);
-    }
-
-    /**
-     * 生成任务提交 {@code ok} 时在同一事务内创建判分任务，返回新任务编号；其余情况返回 null。
-     *
-     * <p>触发范围按规格钉死：只有 {@code executor = swebench_generate} 且 {@code status = ok}
-     * （含空字符串补丁）才建。判分任务自身完成、{@code error} 提交都不建；调用点已在
-     * 首位提交分支上，所以租约过期、旧 {@code attempt}、重复提交都到不了这里。
-     *
-     * <p>判分载荷不是从生成任务快照复拷，而是按任务行的 {@code (dataset_id, instance_id)}
-     * 再读一次同一数据集实例、解析它的 {@code data}（16 字段）加上刚产出的 {@code model_patch}：
-     * 「生成与判分共用同一条实例样本」，两边都从 {@code dataset_instance.data} 解析。
-     *
-     * <p>判分任务是独立的一条任务行：自己的 {@code task_id}、{@code source_task_id}、载荷
-     * （数据集实例样本 + 结果体里的 {@code model_patch}）、{@code pending} 与 {@code attempt = 0}、
-     * 归属三列全空，并带上与生成任务相同的 {@code dataset_id} / {@code instance_id}。
-     * {@code agent_config_id} 为空——判分不读配置。
-     */
-    private String createJudgeTaskIfNeeded(String generateTaskId, TaskCompleteState state,
-                                           CompleteRequest request) {
-        if (!"ok".equals(request.getStatus())
-                || !TaskService.EXECUTOR_SWEBENCH_GENERATE.equals(state.getExecutor())) {
-            return null;
-        }
-
-        DatasetInstance instance = datasetInstanceMapper.selectOne(
-                new LambdaQueryWrapper<DatasetInstance>()
-                        .eq(DatasetInstance::getDatasetId, state.getDatasetId())
-                        .eq(DatasetInstance::getInstanceId, state.getInstanceId()));
-        if (instance == null || instance.getData() == null) {
-            // 任务行被外键保证指向存在的实例；走到这里说明数据被绕开约束改过，按平台缺陷回滚
-            throw new IllegalStateException(
-                    "任务 " + generateTaskId + " 引用的数据集实例不存在: "
-                            + state.getDatasetId() + ":" + state.getInstanceId());
-        }
-        Map<String, Object> judgePayload = new LinkedHashMap<>(instance.getData());
-        judgePayload.put("model_patch", request.getResult().get("model_patch").textValue());
-
-        Task judge = new Task();
-        judge.setTaskId(UUID.randomUUID().toString());
-        judge.setAgentConfigId(null);
-        judge.setSourceTaskId(generateTaskId);
-        judge.setDatasetId(state.getDatasetId());
-        judge.setInstanceId(state.getInstanceId());
-        // 判分是那一轮生成的一部分：继承来源生成任务的实验与重复轮次
-        judge.setExperimentId(state.getExperimentId());
-        judge.setRepetition(state.getRepetition());
-        judge.setExecutor(SwebenchJudgeResultValidator.EXECUTOR);
-        judge.setPayload(judgePayload);
-        judge.setStatus(TaskService.STATUS_PENDING);
-        judge.setAttempt(0);
-        taskMapper.insert(judge);
-        return judge.getTaskId();
+        return Completion.of(Outcome.CREATED);
     }
 
     /**

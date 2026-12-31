@@ -47,7 +47,7 @@ class TaskAttemptCompleteIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, "worker-owner", 2, "ok", "ok__case-1");
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(statusOf(taskId)).isEqualTo("succeeded");
         assertThat(countResults(taskId)).isEqualTo(1);
     }
@@ -121,7 +121,7 @@ class TaskAttemptCompleteIntegrationTest {
         ResponseEntity<Map> duplicate = complete(taskId, "worker-owner", 2, "ok", "idem__case-1");
 
         assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(duplicate.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(duplicate.getBody()).containsOnlyKeys("accepted");
         assertThat(rowOf(taskId)).isEqualTo(rowBefore);
         assertThat(resultOf(taskId)).isEqualTo(resultBefore);
 

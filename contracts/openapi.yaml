@@ -7,8 +7,8 @@ info:
     AgentLab 平台与 Worker 之间的任务接口。
 
     覆盖**生成链路**与**判分链路**：平台下发一条 SWE-bench 实例任务 → worker 领取 → 在容器内执行 → 交回补丁与核心指标；
-    生成任务提交 `status: "ok"` 时，平台在同一个事务里自动入队一条 `swebench_judge` 判分任务，其载荷是生成载荷加上刚产出的
-    `model_patch`，判分任务走同一套 claim / heartbeat / complete。平台不提供任何主动创建判分任务的入口。
+    管理端在实验完成后按实验触发判分，平台为尚无判分任务的成功生成任务创建 `swebench_judge` 判分任务，其载荷是生成载荷
+    加上来源结果中的 `model_patch`，判分任务走同一套 claim / heartbeat / complete。
 
     ## 约定
 
@@ -171,9 +171,9 @@ paths:
         - 请求体中的 `worker_id` 与 `attempt` 必须与领取任务时一致。
         - 重复提交已完成的任务、且 `attempt` 等于当前、`worker_id` 一致时返回 200（幂等），但不覆盖已记录的结果；这类重复提交不跑结果校验器。
         - 结果体的形状由该任务的执行器决定：平台按 `task.executor` 取对应的结果校验器。`swebench_generate` 的 `status = ok` 要求 `result.model_patch` 是字符串（允许空串——空补丁是有效结果），`status = error` 不要求；`swebench_judge` 的 `status = ok` 要求 `result.resolved` 是布尔值，`status = error` 不要求。两个校验器都不要求 `instance_id`、不与任务载荷比对，未知字段一律放行。
-        - 生成任务提交 `status: "ok"` 时，平台在同一个事务里落终态、插结果行、并创建一条 `swebench_judge` 判分任务（按任务的 `(dataset_id, instance_id)` 再读同一数据集实例解析 16 字段样本 + `result.model_patch`，`agent_config_id` 为空，`source_task_id` 指向该生成任务，并带上相同的 `dataset_id` / `instance_id`）；三件事要么全成要么全不成。完整触发范围见 `contracts/README.md`。
-        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态、插入结果行、生成任务 `ok` 时再插入判分任务。
-        - 响应恒含 `judge_task_id`（无判分任务时为 `null`）：生成任务首次或幂等重复 `ok` 提交时给出判分任务编号，重复提交返回与首次相同的编号且不新建；`error`、判分任务自身完成、以及拒绝路径上该字段不出现（拒绝响应是错误体）。
+        - 结果回传只负责通用任务的结果落库，不自动创建判分任务，也不读取数据集实例或解释判分输入；判分任务由管理端在实验完成后按实验触发。
+        - 判定顺序：公共协议校验 → 任务不存在 404 → 不是 `claimed`（`pending` / `expired` / `exhausted` 一律 410；`succeeded` / `failed` 只在 `attempt` 等于当前且 `worker_id` 一致时 200 幂等，其余 410）→ 仍 `claimed` 但租约已到期 410（并按 `attempt` 惰性刷成 `expired` 或 `exhausted`）→ 请求 `attempt` 小于当前 410（旧执行，结果必须丢弃）→ 大于当前 409「执行编号冲突」→ `attempt` 相等但 `worker_id` 不符 409 → 按执行器校验结果体（不过 400，整个事务回滚）→ 落终态、插入结果行。
+        - 成功响应只含 `accepted`；首次提交与幂等重复提交都返回该形状。
       parameters:
         - $ref: '#/components/parameters/TaskId'
       requestBody:
@@ -195,14 +195,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/CompleteResponse'
               examples:
-                generateOk:
+                accepted:
                   value:
                     accepted: true
-                    judge_task_id: b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e
-                errorOrJudge:
-                  value:
-                    accepted: true
-                    judge_task_id: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -274,8 +269,8 @@ paths:
         取前 N 条实例（`instance_count`，按 `instance_id` 升序，不随机）、每条实例重复 R 轮
         （`repetitions`）。平台在同一个事务里落一条 `running` 状态的实验行，并展开 N×R 条
         `swebench_generate` 任务（每条带 `experiment_id` 与从 1 开始的 `repetition`，`pending`、
-        `attempt = 0`）。没有草稿态、也没有单独的发布动作；判分任务不预建，由生成任务成功时
-        自动入队并继承同一对实验与轮次。
+        `attempt = 0`）。没有草稿态、也没有单独的发布动作；判分任务不预建，也不在生成完成时
+        自动创建，由管理端在实验完成后按实验触发。
         `name` / `agent_config_id` / `dataset_id` 缺失或空白、`instance_count < 1`、`repetitions < 1`
         返回 400 包装体；配置或数据集不存在返回 404 包装体；`instance_count` 超过数据集实际实例
         条数返回 400 包装体。其余多余字段宽松忽略（无人工上限）。
@@ -312,6 +307,7 @@ paths:
                 code: 404
                 message: agent 配置不存在
                 data: null
+
     get:
       tags: [admin-experiments]
       operationId: listExperiments
@@ -351,6 +347,65 @@ paths:
               example:
                 code: 400
                 message: 参数 page 不合法
+                data: null
+
+  /api/admin/experiments/{experiment_id}/judge:
+    post:
+      tags: [admin-experiments]
+      operationId: judgeExperiment
+      summary: 按实验触发判分
+      description: |
+        管理端在实验完成后为该实验触发判分：只选择 `executor = swebench_generate` 且
+        `status = succeeded` 的生成任务（包含 `model_patch` 为空字符串的任务），为其中尚无判分任务的来源创建判分任务。
+        每个来源本轮至多一条判分任务，已有判分任务（无论状态）就跳过，不支持重判。
+        同一实验的选择串行执行；重复或并发触发时，只有一次请求新建出任务，后到请求返回空列表。
+        判分任务继承来源任务的实验与重复轮次，载荷为同一数据集实例的 16 字段样本加上来源结果中的 `model_patch`。
+        判分不改变实验完成态；没有可新建来源时返回 200 与空列表。
+        实验不存在 404，实验未完成 409；判分输入无法组装或写入失败时整个请求失败，不新建任何判分任务。
+      parameters:
+        - name: experiment_id
+          in: path
+          required: true
+          description: 实验编号
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 判分选择已处理，返回本次实际新建的判分任务编号
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentJudgeResponse'
+        '404':
+          description: 实验不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 404
+                message: 实验不存在
+                data: null
+        '409':
+          description: 实验未完成，不能触发判分
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 409
+                message: 实验未完成，不能触发判分
+                data: null
+        '500':
+          description: 判分输入无法组装或平台内部错误；整个请求不新建判分任务
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminError'
+              example:
+                code: 500
+                message: 服务器内部错误
                 data: null
 
   /api/admin/tasks:
@@ -828,7 +883,7 @@ components:
         status:
           type: string
           enum: [running, completed]
-          description: 实验状态；创建即 `running`，名下任务全部终态后由扫描器写 `completed`。
+          description: 实验状态；创建即 `running`，名下任务全部终态后由扫描器写 `completed`；判分任务只在完成后追加，不改变实验状态。
         created_at:
           type: string
           format: date-time
@@ -850,6 +905,35 @@ components:
           type: string
         data:
           $ref: '#/components/schemas/ExperimentView'
+
+    ExperimentJudgeView:
+      type: object
+      additionalProperties: false
+      required: [experiment_id, judge_task_ids]
+      properties:
+        experiment_id:
+          type: string
+          format: uuid
+          description: 被触发的实验编号。
+        judge_task_ids:
+          type: array
+          description: 本次实际新建的判分任务编号；没有新建时为空数组。
+          items:
+            type: string
+            format: uuid
+
+    ExperimentJudgeResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message, data]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        message:
+          type: string
+        data:
+          $ref: '#/components/schemas/ExperimentJudgeView'
 
     ExperimentPage:
       type: object

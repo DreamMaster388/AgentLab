@@ -41,7 +41,7 @@
         "swebench_generate",
         "swebench_judge"
       ],
-      "description": "执行器类型。`swebench_generate` 在 SWE-bench 实例容器内运行 Agent 并产出补丁；`swebench_judge` 调用官方 harness 判分，其任务由平台在生成任务提交 `ok` 时自动入队，没有主动创建入口。"
+      "description": "执行器类型。`swebench_generate` 在 SWE-bench 实例容器内运行 Agent 并产出补丁；`swebench_judge` 调用官方 harness 判分，其任务由管理端在实验完成后按实验触发判分时创建。"
     }
   }
 }

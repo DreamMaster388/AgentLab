@@ -21,16 +21,6 @@ public class TaskCompleteState {
 
     private String executor;
 
-    /** 任务的数据集编号与实例编号：判分入队时按这两列回读同一数据集实例。 */
-    private String datasetId;
-
-    private String instanceId;
-
-    /** 任务的所属实验与重复轮次：判分任务继承来源生成任务的这一对值。 */
-    private String experimentId;
-
-    private Integer repetition;
-
     /** 租约是否已到期（含恰好到期）；只有 {@code claimed} 的行才有值。 */
     private Boolean leaseExpired;
 }

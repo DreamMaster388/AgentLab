@@ -13,18 +13,11 @@ import org.springframework.stereotype.Service;
 /**
  * 任务的查询。
  *
- * <p>任务只能由创建实验展开产生（{@link ExperimentService}），本类不再有创建入口：
- * 执行器固定由实验展开写成 {@link #EXECUTOR_SWEBENCH_GENERATE}。
+ * <p>任务只能由业务模块经通用提交通道创建（如实验创建展开任务），本类不提供 SWE 专用的创建入口。
  */
 @Service
 @RequiredArgsConstructor
 public class TaskService {
-
-    /** 平台唯一可主动创建的执行器；{@code swebench_judge} 由判分入队路径写入。 */
-    public static final String EXECUTOR_SWEBENCH_GENERATE = "swebench_generate";
-
-    /** 新建任务的初始状态，即可领取队列的标记（领取另含 {@code expired}）。 */
-    public static final String STATUS_PENDING = "pending";
 
     /** 每页条数上限；请求超过即夹紧到该值。 */
     public static final int MAX_PAGE_SIZE = 100;

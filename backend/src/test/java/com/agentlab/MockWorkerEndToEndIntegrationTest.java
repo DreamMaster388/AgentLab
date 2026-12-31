@@ -1,5 +1,6 @@
 package com.agentlab;
 
+import com.agentlab.service.ExperimentCompletionSweeper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -26,9 +27,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 08 mock worker 端到端验证：真实 MySQL + Flyway + 随机端口启动服务，拉起两个并发
- * mock worker 子进程（生成一个、判分一个），跑通「创建生成任务 → 领取并续租 → 生成 ok
- * 自动入队判分 → 判分 worker 领取续租 → 判分 ok 带 resolved」。
+ * 08 mock worker 端到端验证：真实 MySQL + Flyway + 随机端口启动服务，拉起两个 mock worker
+ * 子进程（先生成、后判分），跑通「创建实验展开生成任务 → 生成 worker 领取并续租 →
+ * 实验完成后管理端按实验触发判分 → 判分 worker 领取续租 → 判分 ok 带 resolved」。
  *
  * <p>期望值来自规格：两个终态成功、判分任务关联来源、数据集/实例两列一致、17 字段载荷、
  * 全程续租（lease_expires_at 相对 claimed_at 被心跳推过 60 秒）。用系统 python3 跑脚本
@@ -52,6 +53,9 @@ class MockWorkerEndToEndIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ExperimentCompletionSweeper experimentCompletionSweeper;
 
     @AfterEach
     void cleanUp() {
@@ -113,15 +117,37 @@ class MockWorkerEndToEndIntegrationTest {
         TestDatasets.insertInstance(jdbcTemplate, datasetId, instanceId, JSON.writeValueAsString(data));
 
         String configId = createConfig("mock 链路");
-        String generateTaskId = createTask(configId, datasetId, instanceId);
+        String experimentId = TestExperiments.createExperiment(restTemplate, configId, datasetId, 1, 1);
+        String generateTaskId = TestExperiments.onlyTaskOf(jdbcTemplate, experimentId);
 
         String baseUrl = "http://127.0.0.1:" + port;
         startWorker(python, repoRoot, baseUrl, "mock-gen-" + UUID.randomUUID().toString().substring(0, 6),
                 "swebench_generate");
+
+        waitForStatus(generateTaskId, "succeeded", 40);
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from task where source_task_id = ?", Integer.class, generateTaskId)).isZero();
+
+        experimentCompletionSweeper.sweepOnce();
+        assertThat(jdbcTemplate.queryForObject(
+                "select status from experiment where experiment_id = ?", String.class, experimentId))
+                .isEqualTo("completed");
+
+        ResponseEntity<Map> judgeResponse = restTemplate.postForEntity(
+                "/api/admin/experiments/" + experimentId + "/judge", null, Map.class);
+        assertThat(judgeResponse.getStatusCode()).as("触发判分应 200：%s", judgeResponse.getBody())
+                .isEqualTo(HttpStatus.OK);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> judgeData = (Map<String, Object>) judgeResponse.getBody().get("data");
+        @SuppressWarnings("unchecked")
+        List<String> judgeIds = (List<String>) judgeData.get("judge_task_ids");
+        assertThat(judgeIds).hasSize(1);
+        String judgeTaskId = judgeIds.get(0);
+
         startWorker(python, repoRoot, baseUrl, "mock-judge-" + UUID.randomUUID().toString().substring(0, 6),
                 "swebench_judge");
 
-        String judgeTaskId = waitForJudgeTask(generateTaskId, 40);
+        waitForStatus(judgeTaskId, "succeeded", 40);
 
         assertThat(statusOf(generateTaskId)).isEqualTo("succeeded");
         assertThat(statusOf(judgeTaskId)).isEqualTo("succeeded");
@@ -178,19 +204,15 @@ class MockWorkerEndToEndIntegrationTest {
         spawned.add(process);
     }
 
-    private String waitForJudgeTask(String generateTaskId, int timeoutSeconds) throws InterruptedException {
+    private void waitForStatus(String taskId, String expectedStatus, int timeoutSeconds) throws InterruptedException {
         long deadline = System.nanoTime() + timeoutSeconds * 1_000_000_000L;
         while (System.nanoTime() < deadline) {
-            if (statusOf(generateTaskId).equals("succeeded")) {
-                List<String> judgeIds = jdbcTemplate.queryForList(
-                        "select task_id from task where source_task_id = ?", String.class, generateTaskId);
-                if (!judgeIds.isEmpty() && statusOf(judgeIds.get(0)).equals("succeeded")) {
-                    return judgeIds.get(0);
-                }
+            if (statusOf(taskId).equals(expectedStatus)) {
+                return;
             }
             Thread.sleep(300);
         }
-        throw new AssertionError("超时未等到判分任务成功: " + workerOutput());
+        throw new AssertionError("超时未等到任务 " + taskId + " 达到 " + expectedStatus + ": " + workerOutput());
     }
 
     private String workerOutput() {
@@ -214,11 +236,6 @@ class MockWorkerEndToEndIntegrationTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> data = (Map<String, Object>) response.getBody().get("data");
         return String.valueOf(data.get("agent_config_id"));
-    }
-
-    /** 任务只能由实验展开产生：把这条数据集实例展成 N=1、R=1 的实验，取它展开出的任务。 */
-    private String createTask(String configId, String datasetId, String instanceId) {
-        return TestExperiments.createSingleTask(restTemplate, jdbcTemplate, configId, datasetId);
     }
 
     private String statusOf(String taskId) {

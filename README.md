@@ -157,7 +157,7 @@ backend/src/test/java/com/agentlab
 ├── ExperimentSchemaIntegrationTest.java      # experiment 表结构、CHECK、任务两列外键
 ├── ExperimentCreateIntegrationTest.java      # 创建实验即展开 N×R 条任务、校验与错误码
 ├── ExperimentListIntegrationTest.java        # 实验分页列表、倒序、分页夹紧
-├── ExperimentJudgeInheritanceIntegrationTest.java # 判分任务继承实验与轮次
+├── ExperimentJudgeActionIntegrationTest.java # 管理端按实验触发判分、幂等与并发
 ├── ExperimentCompletionSweeperIntegrationTest.java # 实验完成态扫描器
 ├── ExperimentConfigDeleteProtectionIntegrationTest.java # 配置删除保护计入实验引用
 ├── TaskListAndDetailIntegrationTest.java     # 任务列表分页与详情
@@ -232,6 +232,7 @@ backend
 | DELETE | `/api/admin/agent-configs/{id}` | 物理删除；被任务引用时返回 409 |
 | POST | `/api/admin/experiments` | 创建实验（配置 + 数据集 + 前 N 条实例 + 重复 R 轮），同一事务内展开 N×R 条生成任务，返回 201 与实验管理视图 |
 | GET | `/api/admin/experiments` | 实验分页列表，按 `created_at` 倒序；支持 `page` / `size` |
+| POST | `/api/admin/experiments/{experiment_id}/judge` | 仅对已完成实验触发判分：为尚无判分任务的 `succeeded` 生成任务创建判分任务，返回 `{experiment_id, judge_task_ids}`；实验不存在 404，未完成 409 |
 | GET | `/api/admin/datasets` | 数据集列表（不分页，按 `id` 升序，`id` / `name` / `revision` / `instance_count`） |
 | GET | `/api/admin/datasets/{id}/instances` | 某数据集的实例分页（列表项只含 `id` / `dataset_id` / `instance_id`，不含 `data`），数据集不存在 404 |
 | GET | `/api/admin/tasks` | 分页列表，只出元数据；支持 `page` / `size` |
@@ -241,9 +242,9 @@ backend
 任务接口的请求体与响应形状：
 
 - 任务只能由实验展开：`POST /api/admin/tasks` 已下线，没有单独建任务的入口。`POST /api/admin/experiments` 只认 `name`、`description`、`agent_config_id`、`dataset_id`、`instance_count`、`repetitions` 六个字段，其余不受理并宽松忽略；`name` / `agent_config_id` / `dataset_id` 缺失或空白、`instance_count < 1`、`repetitions < 1` 返回 400 包装体；配置不存在返回 404「agent 配置不存在」，数据集不存在返回 404「数据集不存在」；`instance_count` 超过 `dataset_instance` 实际条数返回 400（不看 `dataset.instance_count`）。没有草稿态、也没有单独的发布接口，创建即 `running` 并一次性展开 N×R 条 `swebench_generate` 任务。
-- 载荷由平台从 `dataset_instance.data` 原样复制，不接收调用方手写的载荷，也不在创建实验时重复做字段级校验或裁剪；`dataset_instance.data` 的形状由导入脚本负责（按 16 字段白名单落库并剔除金标 `patch`）。判分载荷是同一份 `data` 加上 `model_patch`。
+- 载荷由平台从 `dataset_instance.data` 原样复制，不接收调用方手写的载荷，也不在创建实验时重复做字段级校验或裁剪；`dataset_instance.data` 的形状由导入脚本负责（按 16 字段白名单落库并剔除金标 `patch`）。管理端触发判分时按来源任务的 `(dataset_id, instance_id)` 重读同一实例，载荷是 `data` 加上来源结果中的 `model_patch`。实验展开与判分创建统一走与 Benchmark 无关的通用任务提交接口，判分资格与载荷组装留在 SWE 业务侧。
 - 列表项含 `task_id`、`agent_config_id`、`source_task_id`、`dataset_id`、`instance_id`、`experiment_id`、`repetition`、`executor`、`status`、`attempt`、`created_at`、`updated_at`，按 `created_at` 倒序，不含 `payload` 与配置名；详情再加 `payload`。判分任务的 `agent_config_id` 为 `null`、`source_task_id` 指向来源生成任务；生成任务的 `source_task_id` 为 `null`。列表不按执行器过滤，两类任务混排返回。
-- 实验展开只产出生成任务：`executor` 固定 `swebench_generate`、`status` 固定 `pending`、`attempt` 为 0，`agent_config_id` 必填；判分任务不预建，生成任务 `ok` 时自动入队并继承同一对 `experiment_id` / `repetition`。
+- 实验展开只产出生成任务：`executor` 固定 `swebench_generate`、`status` 固定 `pending`、`attempt` 为 0，`agent_config_id` 必填；判分任务不预建，也不在生成任务完成时自动创建。管理端在实验 `completed` 后调用 `POST /api/admin/experiments/{experiment_id}/judge` 按实验触发：只为该实验下尚无判分任务的 `succeeded` 生成任务（含空补丁）创建判分任务，跳过失败、耗尽与已有判分任务的来源；一个来源至多一条判分任务，本轮不支持重判。重复或并发触发最多只有一次请求新建任务，后到请求返回空列表；判分不改变实验完成态。判分任务继承来源任务的 `experiment_id` 与 `repetition`，走既有 claim / heartbeat / complete。
 - `repetition` 是「同一实例的第几轮独立任务」（创建时定下、永不改写），与 `attempt`（同一条任务被领取几次的重试计数）是两列两回事；两个字段都不进 worker 协议，任务信封字段集不变。
 
 配置删除保护：只要 `task` 表有引用该 `agent_config_id` 的行（无论任务状态），或 `experiment` 表有引用它的实验，删除返回 409，包装体 `code=409`，文案为「agent 配置已被 N 个任务引用，禁止删除」，其中 N 是任务引用行数与实验引用行数之和（判分任务的 `agent_config_id` 为空，不参与计数）；无引用时维持物理删除。服务层先统计引用数，数据库用 `ON DELETE RESTRICT` 外键兜底，撞车时同样翻译成 409。
@@ -255,13 +256,13 @@ worker 端（`controller/worker`，响应为裸对象，错误体 `{"detail": ".
 | --- | --- | --- |
 | POST | `/api/tasks/claim` | 按自己的能力声明领取一条任务；命中 200 返回任务信封，无任务 204，请求体不合规 400，数据库不可用 503 |
 | POST | `/api/tasks/{task_id}/heartbeat` | 续租，请求体 `{worker_id, attempt}`；命中 200 返回 `{lease_seconds}`，请求体不合规 400，任务不存在 404，归属冲突或执行编号冲突 409，租约失效 410，数据库不可用 503 |
-| POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, attempt, status, result}`；命中 200 返回 `{accepted, judge_task_id}`（`judge_task_id` 恒出现，无判分任务时为 `null`），协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属冲突或执行编号冲突 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
+| POST | `/api/tasks/{task_id}/complete` | 回传执行结果，请求体顶层 `{worker_id, attempt, status, result}`；命中 200 返回 `{accepted}`，协议不合规或结果体被该执行器的校验器拒绝 400，任务不存在 404，归属冲突或执行编号冲突 409，非 `claimed` / 租约失效 410，执行器没有结果校验器 500，数据库不可用 503 |
 
 complete 的请求体顶层需要 `worker_id`、`attempt`、`status`、`result` 四个协议键，缺键或类型不对 400，多余字段忽略：`worker_id` 非空字符串、上限 128 字符；`attempt` 是整数且至少 1；`status` 只有 `ok` / `error` 二值，且是任务终态的唯一来源（`ok` → `succeeded`、`error` → `failed`）；`result` 必须是 JSON 对象。**平台不列举、不校验、不裁剪 `result` 里的键**，落库与管理端回显都是原文（`result` 列是数据库 JSON 类型，读回时键顺序与空白可能被规范化，不承诺字节级原样）。
 
 结果体的形状由任务记录的执行器决定：平台内置一个按执行器分派的结果校验接口，实现类各自声明负责的 `executor` 并自动收集成注册表，同一个执行器被两处声明则应用启动失败。校验接口带 `status` 入参（`ok` / `error`），因为「`ok` 才要求某字段」这类规则只能看着它判；校验器不改 `status`、不碰归属与终态。只保留业务真正依赖的两个要求：`swebench_generate` 的 `ok` 要求 `result.model_patch` 是字符串（允许空串，判分任务靠它组装输入），`error` 不要求；`swebench_judge` 的 `ok` 要求 `result.resolved` 是布尔值，`error` 不要求。两个实现都不要求 `instance_id`、不与任务载荷比对、放行未知字段。校验不过 400；某个执行器没有实现则按平台缺陷返回 500。已完成任务、且 `attempt` 等于当前、`worker_id` 一致的重复提交 200 短路，不跑校验器、不改库；上一次尝试的 worker 重发同一份结果一律 410。
 
-生成任务提交 `ok` 时，判分任务在同一个 complete 事务里创建（`task 行 + task_result 行 + 判分任务行` 要么全成要么全不成）：`executor = swebench_judge`、`pending`、`attempt = 0`、归属三列全空、`agent_config_id` 为空、`source_task_id` 指向该生成任务，并按任务的 `(dataset_id, instance_id)` 再读一次同一数据集实例解析 16 字段样本加上 `result.model_patch` 作为载荷；判分任务同样带上 `dataset_id` 与 `instance_id`。触发范围：`ok`（含空字符串补丁）建；`ok` 但 `model_patch` 缺失或不是字符串则 400 且整次提交回滚；`error`、租约过期、旧 `attempt`、重复提交（不新建也不覆盖，响应给出首次那个 `judge_task_id`）、判分任务自身完成都不建。判分任务是独立的一行任务，有自己的 `attempt`、租约、worker 归属与结果，走同一套 claim / heartbeat / complete；一个生成任务至多一个判分任务（`UNIQUE(source_task_id)`），数据库另有 CHECK 卡死「`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`」与自引用外键 `ON DELETE RESTRICT`。
+结果回传只落通用任务的结果，不创建判分任务，响应只有 `accepted`。判分任务由管理端在实验完成后按实验触发（见管理端接口）：一次选择在一个事务里为所有尚无判分任务的 `succeeded` 生成任务创建判分任务（`executor = swebench_judge`、`pending`、`attempt = 0`、归属三列全空、`agent_config_id` 为空、`source_task_id` 指向来源生成任务，载荷为数据集实例 16 字段样本加上来源结果中的 `model_patch`），并带上与来源相同的 `dataset_id`、`instance_id`、`experiment_id`、`repetition`；任一来源组装不出判分输入时整个请求失败，不新建任何判分任务。判分任务是独立的一行任务，有自己的 `attempt`、租约、worker 归属与结果，走同一套 claim / heartbeat / complete；一个生成任务至多一个判分任务（`UNIQUE(source_task_id)`），已有判分任务（无论状态，含旧数据中已有的）都被跳过，本轮不支持重判。数据库另有 CHECK 卡死「`executor = swebench_judge` ⇔ `source_task_id IS NOT NULL`」与自引用外键 `ON DELETE RESTRICT`。
 | GET | `/api/agent-configs/{id}` | 只返回 `agent_config_id` 与 `config` |
 
 领取的请求体即能力声明（`worker_id` + `executors` + 可选 `wait_seconds`）。只要求识别调用方并让查询可用：`worker_id` 非空字符串、`executors` 是非空字符串数组、`wait_seconds` 是 0～60 的数字，否则 400；未知字段、未知执行器和重复执行器都不拒绝（匹配不到就返回 204）。`wait_seconds` 缺省 30，允许小数；串接挂起时按固定 5 秒周期重试，期限用尽返回 204，`wait_seconds: 0` 只试一次。命中时返回的信封是一份自包含的裸对象，六个键：`task_id`、`agent_config_id`、`executor`、`payload`、`attempt`、`lease_seconds`（`attempt` 是本次领取授予的编号，尝试上限不下发）。判分任务的信封与生成任务同形，但 `agent_config_id` 为 `null`（键仍出现）；`source_task_id` 不进信封。每个 `payload` 的形状按 `executor` 区分。
