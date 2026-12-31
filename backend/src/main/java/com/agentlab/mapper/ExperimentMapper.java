@@ -3,10 +3,24 @@ package com.agentlab.mapper;
 import com.agentlab.entity.Experiment;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ExperimentMapper extends BaseMapper<Experiment> {
+
+    /**
+     * 锁住一行实验并读出完整字段，供按实验触发判分时串行化同一实验的选择。
+     */
+    @Select("""
+            SELECT experiment_id, name, description, agent_config_id, dataset_id,
+                   instance_count, repetitions, status, created_at, completed_at
+              FROM experiment
+             WHERE experiment_id = #{experimentId}
+               FOR UPDATE
+            """)
+    Experiment selectByIdForUpdate(@Param("experimentId") String experimentId);
 
     /**
      * 把所有「名下任务都已落终态」的运行中实验一次刷成已完成，返回影响行数。

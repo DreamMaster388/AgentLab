@@ -116,7 +116,7 @@ class TaskCompleteResultValidatorIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, body("worker-short", "ok", Map.of()));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(jdbcTemplate.queryForMap("select * from task_result where task_id = ?", taskId))
                 .isEqualTo(resultBefore);
         assertThat(countResults(taskId)).isEqualTo(1);

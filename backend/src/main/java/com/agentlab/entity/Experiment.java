@@ -21,7 +21,7 @@ public class Experiment {
     /** 运行中：创建即进入该状态，组内还有任务未落终态。 */
     public static final String STATUS_RUNNING = "running";
 
-    /** 已完成：组内所有任务都已落终态。 */
+    /** 已完成：生成阶段结束；完成后追加的判分任务不改变实验状态。 */
     public static final String STATUS_COMPLETED = "completed";
 
     @TableId(type = IdType.INPUT)

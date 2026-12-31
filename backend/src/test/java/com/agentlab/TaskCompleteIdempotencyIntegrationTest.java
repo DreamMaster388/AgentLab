@@ -59,7 +59,7 @@ class TaskCompleteIdempotencyIntegrationTest {
         ResponseEntity<Map> response = complete(taskId, firstBody);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(resultOf(taskId)).isEqualTo(resultBefore);
         assertThat(resultOf(taskId).get("completed_at")).isEqualTo(resultBefore.get("completed_at"));
         assertThat(taskRowOf(taskId).get("updated_at"))
@@ -116,7 +116,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                 body("worker-restart", "ok", swebenchResult("restart__case-1", "again")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
         assertThat(countResults(taskId)).isEqualTo(1);
     }
@@ -132,7 +132,7 @@ class TaskCompleteIdempotencyIntegrationTest {
                 body("worker-dup4", "ok", swebenchResult("wrong__case-99", "second")));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsOnlyKeys("accepted", "judge_task_id");
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(response.getBody().get("accepted")).isEqualTo(true);
         assertThat(resultOf(taskId)).isEqualTo(firstResult);
     }

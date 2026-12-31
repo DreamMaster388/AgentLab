@@ -75,11 +75,8 @@ def main() -> int:
     ok &= _accept("task-envelope.schema.json", _example("task-envelope/astropy-12907-judge.json"),
                   "examples/task-envelope/astropy-12907-judge.json")
     ok &= _accept("complete-response.schema.json",
-                  {"accepted": True, "judge_task_id": "b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e"},
-                  "complete 响应带判分任务编号")
-    ok &= _accept("complete-response.schema.json",
-                  {"accepted": True, "judge_task_id": None},
-                  "complete 响应无判分任务")
+                  {"accepted": True},
+                  "complete 响应只含 accepted")
     ok &= _accept("task-result.schema.json", _example("complete/ok.json"),
                   "examples/complete/ok.json")
     ok &= _accept("task-result.schema.json", _example("complete/error.json"),
@@ -180,10 +177,12 @@ def main() -> int:
                   "生成载荷空串与空数组可接受")
 
     for mutate, label in (
-        (lambda d: d.pop("judge_task_id"), "complete 响应缺 judge_task_id"),
-        (lambda d: d.update(judge_task_id=7), "complete 响应的 judge_task_id 不是字符串或 null"),
+        (lambda d: d.pop("accepted"), "complete 响应缺 accepted"),
+        (lambda d: d.update(accepted="true"), "complete 响应的 accepted 不是布尔值"),
+        (lambda d: d.update(judge_task_id="b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e"),
+         "complete 响应出现 judge_task_id"),
     ):
-        doc = {"accepted": True, "judge_task_id": "b7d2e5f1-3c4a-4f8b-9d21-6e5a7c8b9d0e"}
+        doc = {"accepted": True}
         mutate(doc)
         ok &= _reject("complete-response.schema.json", doc, label)
 

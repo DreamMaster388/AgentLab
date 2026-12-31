@@ -1,8 +1,8 @@
 # 0013 实验层级：任务只能由实验展开，`experiment_id` 与 `repetition` 均为 NOT NULL
 
-- 状态：已接受（2026-12-17）
+- 状态：已接受（2026-12-17）；判分任务的触发方式已由 [ADR 0015](0015-manual-experiment-judge-and-generic-task-submission.md) 改为管理端按实验触发
 
-平台新增 `experiment` 表作为一组任务的分组与发布单位：一条实验 = 一份 `agent_config_id` + 一个 `dataset_id` + 取前 N 条实例（`instance_count`）+ 每条实例重复 R 轮（`repetitions`）。`POST /api/admin/experiments` 创建即在同一个事务里展开 N×R 条 `swebench_generate` 任务（`instance_id` 升序 × `repetition` 1..R），每行带 `experiment_id` 与 `repetition`；判分任务不预建，仍由生成任务 `ok` 时自动入队并继承同一对值。实验状态 `running` / `completed`，`completed` 由新建的 `ExperimentCompletionSweeper`（`@Scheduled` 5s，一条条件 UPDATE）在该实验下所有任务都落终态（`succeeded` / `failed` / `exhausted`）时写入。
+平台新增 `experiment` 表作为一组任务的分组与发布单位：一条实验 = 一份 `agent_config_id` + 一个 `dataset_id` + 取前 N 条实例（`instance_count`）+ 每条实例重复 R 轮（`repetitions`）。`POST /api/admin/experiments` 创建即在同一个事务里展开 N×R 条 `swebench_generate` 任务（`instance_id` 升序 × `repetition` 1..R），每行带 `experiment_id` 与 `repetition`；判分任务不预建，当前由管理端在实验完成后按实验触发并继承同一对值（见 ADR 0015）。实验状态 `running` / `completed`，`completed` 由新建的 `ExperimentCompletionSweeper`（`@Scheduled` 5s，一条条件 UPDATE）在该实验下所有任务都落终态（`succeeded` / `failed` / `exhausted`）时写入。
 
 **为什么删掉 `POST /api/admin/tasks`、把 `task.experiment_id` / `task.repetition` 改成 NOT NULL。** 需求原文写的是这两列「允许为空，独立任务允许为空」，但访谈中决定取消独立创建任务的入口：既然任务只能由实验展开，「无实验的任务」这个状态就没有任何产生路径，留着可空只会造出一个协议上存在、代码里永不出现的分支，并且让「每个实验的所有任务都已终态」这条完成态判据多一种 NULL 情形要考虑。代价是管理端不能再用一个接口手工下发单条任务（要单条就跑一条 N=1、R=1 的实验），且迁移必须清空旧 `task` 行（旧行没有实验归属，两列又 NOT NULL）。日后若要恢复独立任务，得把这两列的 NOT NULL 放开并补一条 CHECK 绑成对，属于一次回退成本不低的表结构变更——这是真实取舍，故记于此。
 

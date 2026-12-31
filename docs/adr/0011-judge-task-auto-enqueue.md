@@ -1,6 +1,6 @@
 # 0011 判分任务在生成 complete 事务内自动入队
 
-- 状态：已接受（2026-12-16）；判分载荷重复校验已由 ADR 0014 移除，`model_patch` 门禁与自动入队仍有效
+- 状态：已被 [ADR 0015](0015-manual-experiment-judge-and-generic-task-submission.md) 取代（2026-12-30）。本记录保留为历史；判分载荷重复校验曾由 ADR 0014 移除。
 
 生成任务提交 `status = ok` 时自动创建一条 `swebench_judge` 任务，本轮没有任何主动创建判分任务的入口。
 

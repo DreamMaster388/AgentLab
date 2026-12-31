@@ -91,7 +91,7 @@ class JudgeTaskLifecycleIntegrationTest {
         ResponseEntity<Map> response = complete(judgeId, body("worker-judge-ok", "ok", result));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody().get("judge_task_id")).isNull();
+        assertThat(response.getBody()).containsOnlyKeys("accepted");
         assertThat(statusOf(judgeId)).isEqualTo("succeeded");
         assertThat(countResults(judgeId)).isEqualTo(1);
     }
